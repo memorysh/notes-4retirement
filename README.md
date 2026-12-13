@@ -1,1 +1,1 @@
-"Life is full of trials, and only you can save yourself. In the sea of stocks, it is better to go with the flow than to swim against the tide."
+"Life is full of suffering, and only you can save yourself. Rather than swimming against the current, it is better to go with the flow."
