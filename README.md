@@ -1,2 +1,1 @@
-
-萬般皆若,唯有自渡.逆流而上不如隨波逐流.
+"Life is full of trials, and only you can save yourself. In the sea of stocks, it is better to go with the flow than to swim against the tide."
