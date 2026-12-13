@@ -1,0 +1,15 @@
+{
+  "name": "台股起漲／起跌掃描",
+  "short_name": "台股掃描",
+  "description": "每日台股策略訊號、停損與K線圖",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#141716",
+  "theme_color": "#141716",
+  "lang": "zh-TW",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+  ]
+}

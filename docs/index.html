@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" id="themeColor" content="#141716">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="台股掃描">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
 <title>台股起漲／起跌掃描</title>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <script>
@@ -133,6 +142,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
       <span class="grow"></span>
       <input id="q" type="search" placeholder="代號 / 名稱 / 產業">
       <button id="csv">匯出 CSV</button>
+      <button id="csvAll" title="所有策略（用你調過的參數）的成立名單 + 各策略最接近的 10 檔「差一點」，合成一個 CSV">匯出全部策略</button>
     </div>
     <div class="bar" style="margin-top:10px">
       <label>帳戶資金 <input id="acct" type="number" step="100000" value="1000000"></label>
@@ -951,6 +961,50 @@ $("#csv").onclick = () => {
   a.download = `${S.id}_${current?.date || "data"}.csv`; a.click();
 };
 
+// 匯出全部策略: 每個策略用你自己的參數 (paramsFor) 重算一次，一列 = 一檔 × 一個策略
+function collectFor(s) {
+  const ps = paramsFor(s), S0 = S, P0 = P;
+  if (s.id !== "qm" && !("chg" in stocks[0])) return {skip: "這天是舊版資料"};
+  if (s.needs === "chips" && !stocks.some(m => m.trust_streak != null)) return {skip: "這天沒有籌碼資料"};
+  const out = [], nr = [];
+  S = s; P = ps;                                    // makeRow 用全域的 S / P
+  try {
+    for (const m of stocks) {
+      const ch = s.checks(m, ps), failed = ch.filter(c => !c.ok);
+      if (!failed.length) out.push(makeRow(m, s.status(m, ps), ch));
+      else if (failed.length === 1 && !failed[0].hard && failed[0].gap < 9) nr.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
+    }
+  } finally { S = S0; P = P0; }
+  nr.sort((a, b) => a.miss.gap - b.miss.gap);
+  return {out, nr: nr.slice(0, 10)};
+}
+$("#csvAll").onclick = () => {
+  if (!stocks.length) return alert("這天沒有可篩選的資料");
+  evalAll();
+  const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
+  const lots = r => { const per = Math.abs(r.entry - r.stop); if (!(per > 0)) return "";
+    const sh = Math.min(Math.floor(acct * risk / per), Math.floor(acct * 0.25 / r.entry)); return (sh / 1000).toFixed(2); };
+  const head = ["策略", "方向", "狀態", "差在哪", "目前", "需要", "代號", "名稱", "產業", "收盤", "漲跌%", "進場", "停損", "停損%", "張數",
+    "同時符合的其他策略", "RS百分位", "均成交值(億)", "觀察清單"];
+  const lines = [head], skipped = [];
+  for (const s of STRATS.filter(x => !x.view)) {
+    const res = collectFor(s);
+    if (res.skip) { skipped.push(`${s.name}（${res.skip}）`); continue; }
+    for (const r of [...res.out, ...res.nr]) {
+      const nearRow = r.status === "NEAR";
+      lines.push([s.name, s.dir === "down" ? "起跌" : "起漲", nearRow ? "差一點" : (s.statuses[r.status] || r.status),
+        nearRow ? (r.miss.label || r.miss.stage) : "", nearRow ? r.miss.actual ?? "" : "", nearRow ? r.miss.need ?? "" : "",
+        r.code, r.name, r.industry ?? "", r.close, r.chg == null ? "" : (r.chg * 100).toFixed(2), r.entry, r.stop, r.risk, lots(r),
+        r.other_names || "", r.rs == null ? "" : (r.rs * 100).toFixed(0), r.turn == null ? "" : (r.turn / 1e8).toFixed(2), WATCH[r.code] ? "★" : ""]);
+    }
+  }
+  const csv = "\ufeff" + lines.map(l => l.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `全部策略_${current?.date || "data"}.csv`; a.click();
+  if (skipped.length) setTimeout(() => alert("已匯出。以下策略這天無法計算，沒有包含：\n" + skipped.join("\n")), 300);
+};
+
 // ======================================================================
 // K 線圖
 // ======================================================================
@@ -1102,6 +1156,7 @@ $("#rerun").href = `https://github.com/${REPO.owner}/${REPO.repo}/actions/workfl
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   store.set("bo_theme", t);
+  $("#themeColor")?.setAttribute("content", t === "dark" ? "#141716" : "#f6f7f6");
   $("#themeLbl").textContent = t === "dark" ? "白底" : "黑底";
   $("#themeBtn").title = t === "dark" ? "切換成白底" : "切換成黑底";
   if (chart) chart.applyOptions(chartTheme());
@@ -1110,6 +1165,10 @@ function applyTheme(t) {
 $("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme || "light");
 init();
+</script>
+<script>
+// 可安裝成手機 App (PWA)
+if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(e => console.log("SW", e)));
 </script>
 </body>
 </html>
