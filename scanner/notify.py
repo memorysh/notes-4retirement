@@ -12,7 +12,8 @@ import os
 
 import requests
 
-PAGE_URL = "https://memorysh.github.io/tw-breakout/"
+_own, _, _repo = os.getenv("GITHUB_REPOSITORY", "memorysh/tw-breakout").partition("/")
+PAGE_URL = f"https://{_own.lower()}.github.io/{_repo}/"     # repo 改名後網址自動跟著變
 SHORT = {"qm": "卡馬吉", "minervini": "Minervini", "wein_up": "W起漲", "pocket": "口袋", "burst": "爆發",
          "squeeze": "擠壓", "maconv": "均線糾結", "wein_down": "W起跌", "min_fail": "破50MA",
          "parabolic": "拋物線轉弱", "tw_down": "台股起跌"}
@@ -122,16 +123,22 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
 
 
 def send(msg: str) -> bool:
-    token, chat = os.getenv("TG_BOT_TOKEN"), os.getenv("TG_CHAT_ID")
-    if not (token and chat):
+    """TG_CHAT_ID 可放多個，用逗號隔開 (個人 id、群組 id -100…、頻道 @名稱 都可以)"""
+    token, chats = os.getenv("TG_BOT_TOKEN"), os.getenv("TG_CHAT_ID", "")
+    chats = [c.strip() for c in chats.replace("\n", ",").split(",") if c.strip()]
+    if not (token and chats):
         print("  未設定 TG_BOT_TOKEN / TG_CHAT_ID，不推播", flush=True)
         return False
-    try:
-        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=15,
-                          data={"chat_id": chat, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": "true"})
-        ok = r.ok and r.json().get("ok")
-        print(f"  Telegram 推播{'成功' if ok else '失敗: ' + r.text[:200]}", flush=True)
-        return bool(ok)
-    except Exception as e:  # noqa: BLE001
-        print(f"::warning::Telegram 推播失敗: {e}", flush=True)
-        return False
+    n_ok = 0
+    for i, chat in enumerate(chats, 1):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=15,
+                              data={"chat_id": chat, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+            ok = r.ok and r.json().get("ok")
+            n_ok += bool(ok)
+            if not ok:   # 不印 chat id，避免出現在公開的執行紀錄
+                print(f"  Telegram 第 {i} 個對象推播失敗: {r.text[:200]}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"::warning::Telegram 第 {i} 個對象推播失敗: {str(e).replace(token, '***')}", flush=True)
+    print(f"  Telegram 推播 {n_ok}/{len(chats)} 成功", flush=True)
+    return n_ok > 0
