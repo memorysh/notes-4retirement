@@ -70,6 +70,12 @@ tr.sel{background:var(--watch)}
 #chart{height:420px;margin-top:10px}
 @media(max-width:700px){#chart{height:320px}header,main{padding-left:12px;padding-right:12px}}
 .legend{font-size:11.5px;color:var(--muted);margin-top:6px}
+#fund{margin-top:10px}
+#fund .kv{margin-bottom:4px}
+#fund .tablewrap{max-height:none;margin-top:6px}
+#fund table{font-size:12px}
+#fund th{cursor:default;position:static}
+#fund td.sum,#fund th.sum{border-left:1px solid var(--line);font-weight:600}
 .legend span{margin-right:12px}
 details{font-size:12.5px;color:var(--muted)}
 details code{font-size:11.5px}
@@ -184,6 +190,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
     <div class="legend"><span id="maLegend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span></span>
       <span id="lineLegend"></span></div>
     <div class="legend" id="sigLegend"></div>
+    <div id="fund"></div>
     <div id="members"></div>
   </div>
 </main>
@@ -786,7 +793,7 @@ function showSector(name) {
   $("#cKv").innerHTML = [["狀態", S.statuses[g.status]], ["20日", cell(g.ret20, "pct0") + "%"], ["60日", cell(g.ret60, "pct0") + "%"],
     ["離月線", cell(g.d_ma20, "pct0") + "%"], ["離季線", cell(g.d_ma60, "pct0") + "%"], ["站上50日線", ((g.breadth50 ?? 0) * 100).toFixed(0) + "%"]]
     .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
-  $("#maLegend").style.display = "none"; $("#sigLegend").innerHTML = "";
+  $("#maLegend").style.display = "none"; $("#sigLegend").innerHTML = ""; $("#fund").innerHTML = "";
   $("#lineLegend").innerHTML = '<span style="color:#2563d9">━ 類股指數</span><span style="color:#f0a020">━ 20日線</span><span style="color:#7b61ff">━ 60日線</span>';
   // 圖
   if (chart) { chart.remove(); chart = null; maS = {}; }
@@ -1051,8 +1058,9 @@ async function drawCandles(i, lines, resp) {
   $("#maLegend").style.display = "";
   $("#sigLegend").innerHTML = "";
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
-  if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); return; }
+  if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); renderFund(i, null); return; }
   const j = await resp.json();
+  renderFund(i, j);
   if (!chart) { $("#chart").innerHTML = ""; initChart(); }
   candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
   volS.setData(j.bars.map(([time, o, h, l, c, v]) => ({time, value: v, color: c >= o ? "#e0525255" : "#2e9e5b55"})));
@@ -1071,6 +1079,37 @@ async function drawCandles(i, lines, resp) {
   $("#sigLegend").innerHTML = sigLegend(j);
   chart.timeScale().fitContent();
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+// ---- K 線圖下方: 月營收、EPS、近 10 日法人買賣超 ----
+function renderFund(i, j) {
+  const m = i.m || stocks.find(x => x.code === i.code) || {};
+  const pc = v => v == null ? "—" : `<b class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${(+v).toFixed(1)}%</b>`;
+  const rm = String(current?.tw_data?.rev_month || "");
+  const revLbl = /^\d{5}$/.test(rm) ? `${rm.slice(0, 3)}年${+rm.slice(3)}月` : rm;
+  const q = String(m.eps_q || ""), qm = q.match(/^(\d+)Q([1-4])$/);
+  const epsLbl = !qm ? q : qm[2] === "1" ? `${qm[1]}年Q1` : qm[2] === "4" ? `${qm[1]}年全年` : `${qm[1]}年前${qm[2]}季累計`;
+  const has = k => k in m;
+  let h = "";
+  if (has("rev_yoy") || has("eps")) {
+    h += `<div class="kv"><span>營收${revLbl ? "（" + esc(revLbl) + "）" : ""} 年增 ${pc(m.rev_yoy)}</span><span>月增 ${pc(m.rev_mom)}</span>` +
+      (has("rev_cum_yoy") ? `<span>今年累計年增 ${pc(m.rev_cum_yoy)}</span>` : "") +
+      (has("eps") ? `<span title="財報的 EPS 是年初累計：Q3 = 前三季合計">EPS${epsLbl ? "（" + esc(epsLbl) + "）" : ""} <b>${m.eps == null ? "—" : (+m.eps).toFixed(2) + " 元"}</b></span>` : "") +
+      `</div>`;
+  }
+  const t = j?.insti;
+  if (t && t.dates?.length) {
+    const rows = [["外資", t.foreign], ["投信", t.trust], ["自營商", t.dealer]];
+    const tot = t.dates.map((_, k) => rows.some(r => r[1]?.[k] != null) ? rows.reduce((s, r) => s + (r[1]?.[k] ?? 0), 0) : null);
+    rows.push(["合計", tot]);
+    const num = (v, x = "") => v == null ? `<td class="sub ${x}">—</td>` : `<td class="${v > 0 ? "pos" : v < 0 ? "neg" : ""} ${x}">${v > 0 ? "+" : ""}${v.toLocaleString()}</td>`;
+    const sum = a => { const v = (a || []).filter(x => x != null); return v.length ? v.reduce((s, x) => s + x, 0) : null; };
+    h += `<div class="sub">法人買賣超（張，近 ${t.dates.length} 個交易日，資料到 ${esc(t.dates.at(-1))}）</div><div class="tablewrap"><table>
+      <thead><tr><th class="l"></th>${t.dates.map(d => `<th>${esc(d.slice(5).replace("-", "/"))}</th>`).join("")}<th class="sum">${t.dates.length}日合計</th></tr></thead><tbody>` +
+      rows.map(([n, a]) => `<tr><td class="l">${n}</td>${t.dates.map((_, k) => num(a?.[k])).join("")}${num(sum(a), "sum")}</tr>`).join("") +
+      `</tbody></table></div>`;
+  } else if (j) h += `<div class="sub">法人買賣超：這份圖還沒有資料（重新掃描後會出現）。</div>`;
+  $("#fund").innerHTML = h;
 }
 
 // ---- 歷史回放: 圖上標出過去出現過的策略訊號 (後端用「預設參數」逐日重算，5 個交易日內重複只標第一次) ----
