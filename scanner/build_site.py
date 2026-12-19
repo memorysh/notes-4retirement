@@ -271,6 +271,15 @@ def main() -> int:
             replay_info = {"ok": False, "error": str(e)[:200]}
             print(f"::warning::歷史回放失敗: {e}", flush=True)
 
+    # --- 類股輪動 (相對強弱輪動圖、廣度、成交值占比、訊號數近 20 日走勢；best-effort) ---
+    try:
+        rotation = sectors.rotation_stats(stocks, data, cfg.get("themes"), rp.get("signals"), replay.STRATEGY_DIR,
+                                          insti, dates)
+        print(f"  類股輪動 {len(rotation.get('groups', []))} 個族群", flush=True)
+    except Exception as e:  # noqa: BLE001
+        rotation = {}
+        print(f"::warning::類股輪動計算失敗: {e}", flush=True)
+
     day = last_bar.strftime("%Y%m%d")
     payload = {
         "date": last_bar.isoformat(),
@@ -281,6 +290,7 @@ def main() -> int:
         "market": market_index(data, uni),
         "sectors": sector_list,
         "sector_dates": sectors.sector_dates(data),
+        "rotation": rotation,
         "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
@@ -330,7 +340,7 @@ def main() -> int:
         with open(fp, encoding="utf-8") as fh:
             j = json.load(fh)
         if "stocks" in j:
-            j.pop("stocks"); j.pop("stock_cols", None)
+            j.pop("stocks"); j.pop("stock_cols", None); j.pop("rotation", None)
             for g in j.get("sectors", []):
                 g.pop("series", None)
             write_json(fp, j)
