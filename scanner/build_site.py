@@ -6,7 +6,8 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
   docs/data/latest.json            今日結果 (同 history/YYYYMMDD.json)
   docs/data/history/YYYYMMDD.json  每日結果存檔
   docs/data/index.json             可選日期清單
-  docs/data/charts/<code>.json     入選股票近 140 天日K + 均線 (每天覆蓋)
+  docs/data/fundamentals.json      近幾個月營收、近幾季財報 EPS (每天併入最新一期，缺的從觀測站補)
+  charts 分支 <code>.json          近 1 年日K、近 3 年週K + 均線、法人、營收/EPS (每天覆蓋)
 
 環境變數:
   FORCE=1   非交易日 (最新K棒不是今天) 也照樣輸出
@@ -65,20 +66,41 @@ def insti_json(it: dict | None, dates: list) -> dict | None:
             "trust": lots(it["trust"]), "dealer": lots(it.get("dealer") or [None] * len(dates))}
 
 
-def chart_json(df: pd.DataFrame, sig: list | None = None, insti: dict | None = None) -> dict:
-    d = df.copy()
-    for n in (10, 20, 50):
+DAILY_BARS = 250           # 日線約 1 年
+WEEKLY_BARS = 156          # 週線約 3 年 (掃描下載的資料就是 3 年)
+
+
+def _bars_ma(d: pd.DataFrame, mas: tuple, n_bars: int) -> tuple[list, dict, pd.Timestamp]:
+    d = d.copy()
+    for n in mas:
         d[f"ma{n}"] = d["Close"].rolling(n).mean()
-    d = d.iloc[-140:]
+    d = d.iloc[-n_bars:]
     t = [i.strftime("%Y-%m-%d") for i in d.index]
     r2 = lambda x: round(float(x), 2)  # noqa: E731
+    bars = [[t[k], r2(r.Open), r2(r.High), r2(r.Low), r2(r.Close), int(r.Volume)] for k, r in enumerate(d.itertuples())]
+    ma = {f"ma{n}": [[t[k], r2(x)] for k, x in enumerate(d[f"ma{n}"]) if pd.notna(x)] for n in mas}
+    return bars, ma, d.index[0]
+
+
+def weekly(df: pd.DataFrame) -> pd.DataFrame:
+    """日K → 週K；每根週K的日期用「那週最後一個交易日」，網頁上和日線的日期對得起來。"""
+    g = df.groupby(df.index.to_period("W-FRI"))
+    w = pd.DataFrame({"Open": g["Open"].first(), "High": g["High"].max(), "Low": g["Low"].min(),
+                      "Close": g["Close"].last(), "Volume": g["Volume"].sum()})
+    w.index = pd.DatetimeIndex(g.apply(lambda x: x.index[-1]))
+    return w
+
+
+def chart_json(df: pd.DataFrame, sig: list | None = None, insti: dict | None = None, fund: dict | None = None) -> dict:
+    bars, ma, d0 = _bars_ma(df, (10, 20, 50), DAILY_BARS)
+    wbars, wma, w0 = _bars_ma(weekly(df), (10, 30, 40), WEEKLY_BARS)
     return {
-        "bars": [[t[k], r2(r.Open), r2(r.High), r2(r.Low), r2(r.Close), int(r.Volume)]
-                 for k, r in enumerate(d.itertuples())],
-        "ma": {f"ma{n}": [[t[k], r2(x)] for k, x in enumerate(d[f"ma{n}"]) if pd.notna(x)] for n in (10, 20, 50)},
-        # 歷史回放: 圖上範圍內出現過的策略訊號 [日期, 策略, 狀態]
-        "sig": [[x[0].strftime("%Y-%m-%d"), x[1], x[2]] for x in (sig or []) if x[0] >= d.index[0]],
+        "bars": bars, "ma": ma,                                  # 日線 + MA10/20/50
+        "w": {"bars": wbars, "ma": wma},                         # 週線 + 10/30/40 週均線
+        # 歷史回放: 週線範圍內 (約 3 年) 出現過的策略訊號 [日期, 策略, 狀態]；日線只畫自己範圍內的
+        "sig": [[x[0].strftime("%Y-%m-%d"), x[1], x[2]] for x in (sig or []) if x[0] >= min(d0, w0)],
         "insti": insti,       # 近 10 日法人買賣超 (張)；沒抓到是 null
+        "fund": fund,         # 近 6 個月營收、近 4 季 EPS；沒有是 null
     }
 
 
@@ -196,9 +218,16 @@ def main() -> int:
         insti = tw_data.institutional(dates)
         rev = tw_data.monthly_revenue()
         eps = tw_data.eps_latest()
+        try:
+            fund = tw_data.update_fundamentals(os.path.join(DATA, "fundamentals.json"), rev, eps,
+                                               dict(zip(uni["code"], uni["market"])), now.date())
+        except Exception as e:  # noqa: BLE001
+            fund = {}
+            tw_data.STATUS["fund"] = f"失敗: {str(e)[:100]}"
+            print(f"::warning::歷史營收/EPS 失敗: {e}", flush=True)
     else:
-        dates, insti, rev, eps = [], {}, {}, {}
-        tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過")
+        dates, insti, rev, eps, fund = [], {}, {}, {}, {}
+        tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過", fund="略過")
     for m in stocks:
         it = insti.get(m["code"])
         shares20 = m["turnover20"] / m["close"] if m["close"] else 0      # 20 日均量 (股)
@@ -280,7 +309,7 @@ def main() -> int:
                 lst.append((last_ts, sid, "CONT"))      # CONT = 延續中的訊號 (前幾天已出現過)
     for code in chart_codes:
         write_json(os.path.join(CHART_DIR, f"{code}.json"),
-                   chart_json(data[code], rp["signals"].get(code), insti_json(insti.get(code), dates)))
+                   chart_json(data[code], rp["signals"].get(code), insti_json(insti.get(code), dates), fund.get(code)))
     write_json(os.path.join(CHART_DIR, "_meta.json"), {"date": last_bar.isoformat(), "count": len(chart_codes)})
     print(f"  K線圖 {len(chart_codes)} 檔 → {CHART_DIR}", flush=True)
     if rp["signals"]:   # 完整訊號清單 (3 年) 給之後的成效統計用

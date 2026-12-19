@@ -4,6 +4,8 @@
   institutional(dates) → {code: {"trust": [近N日投信買賣超(股)...], "foreign": [...], "dealer": [...]}}
   monthly_revenue()    → {code: {"rev_yoy": %, "rev_mom": %, "rev_cum_yoy": %, "rev_month": "11510"}}
   eps_latest()         → {code: {"eps": 元, "eps_q": "115Q3"}}  最新一季財報的基本每股盈餘 (年初累計)
+  update_fundamentals(...) → 近 6 個月營收、近 4 季單季 EPS (存在 docs/data/fundamentals.json 往後累積，
+                         缺的月份/季別從公開資訊觀測站補抓)
 
 來源:
   上市 投信/外資  TWSE T86          https://www.twse.com.tw/rwd/zh/fund/T86
@@ -12,6 +14,8 @@
   上櫃 月營收     TPEx OpenAPI       https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O
   上市 EPS        TWSE OpenAPI       https://openapi.twse.com.tw/v1/opendata/t187ap14_L  (各產業EPS統計資訊)
   上櫃 EPS        TPEx OpenAPI       https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O
+  歷史月營收      公開資訊觀測站     /nas/t21/{sii|otc}/t21sc03_{民國年}_{月}_0.html  (全市場彙總表)
+  歷史財報 EPS    公開資訊觀測站     /mops/web/ajax_t163sb04  (綜合損益表彙總表，EPS 為年初累計)
 欄位一律用名稱關鍵字找，避免交易所改欄位順序就壞掉。
 """
 from __future__ import annotations
@@ -24,7 +28,7 @@ import time
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (tw-breakout scanner; +https://github.com)"}
-STATUS: dict = {"institutional": "未執行", "revenue": "未執行", "eps": "未執行"}
+STATUS: dict = {"institutional": "未執行", "revenue": "未執行", "eps": "未執行", "fund": "未執行"}
 
 
 def _log(msg: str) -> None:
@@ -280,12 +284,14 @@ def monthly_revenue() -> dict:
             km = next(k for k in keys if "上月比較增減" in k)
             kmon = next((k for k in keys if "資料年月" in k), None)
             kcum = next((k for k in keys if "累計" in k and "前期比較增減" in k), None)
+            kamt = next((k for k in keys if "當月營收" in k and not any(w in k for w in ("累計", "去年", "上月"))), None)
             n = 0
             for r in rows:
                 code = str(r[kc]).strip()
                 if re.fullmatch(r"[1-9]\d{3}", code):
                     out[code] = {"rev_yoy": _num(r[ky]), "rev_mom": _num(r[km]),
                                  "rev_cum_yoy": _num(r[kcum]) if kcum else None,
+                                 "rev_amt": _num(r[kamt]) if kamt else None,       # 當月營收 (千元)
                                  "rev_month": str(r[kmon]) if kmon else None}
                     n += 1
             ok.append(f"{name} {n} 檔")
@@ -339,4 +345,273 @@ def eps_latest() -> dict:
             ok.append(f"{name} 失敗")
     STATUS["eps"] = "、".join(ok)
     _log("EPS " + STATUS["eps"])
+    return out
+
+
+# ======================================================================
+# 近 6 個月營收、近 4 季 EPS: 交易所 OpenAPI 只有最新一期，所以每天把最新一期存進
+# docs/data/fundamentals.json 往後累積；缺的月份/季別 (第一次執行、或 OpenAPI 那天失敗) 從公開資訊觀測站補。
+# ======================================================================
+from html.parser import HTMLParser  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+
+MOPS_HOSTS = ["https://mopsov.twse.com.tw", "https://mops.twse.com.tw"]   # 觀測站改版後舊版移到 mopsov
+MOPS_MAX_FETCH = int(os.getenv("MOPS_MAX_FETCH", 24))   # 每次掃描最多補抓幾份 (避免被觀測站擋)
+REV_KEEP, EPS_KEEP = 7, 6                                # 檔案裡保留幾個月 / 幾季
+_mops_count = 0
+_mops_fail = 0                                           # 連續失敗次數: 觀測站整個連不上時不要每份都白等
+
+
+class _Tables(HTMLParser):
+    """極簡表格解析 (不需要 lxml): tables = [[[儲存格文字...], ...], ...]"""
+    def __init__(self):
+        super().__init__()
+        self.tables, self._row, self._cell, self._stack = [], None, None, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._stack.append([])
+        elif tag == "tr" and self._stack:
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None and self._row is not None:
+            self._row.append(re.sub(r"\s+", "", "".join(self._cell)))
+            self._cell = None
+        elif tag == "tr" and self._row is not None and self._stack:
+            if self._row:
+                self._stack[-1].append(self._row)
+            self._row = None
+        elif tag == "table" and self._stack:
+            t = self._stack.pop()
+            if t:
+                self.tables.append(t)
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _html_tables(html: str) -> list:
+    p = _Tables()
+    p.feed(html)
+    return p.tables
+
+
+def _decode(b: bytes) -> str:
+    try:
+        return b.decode("utf-8")
+    except UnicodeDecodeError:
+        return b.decode("cp950", errors="replace")      # 觀測站 nas 靜態頁是 Big5
+
+
+def _mops(path: str, data: dict | None = None) -> str:
+    """依序試觀測站新舊網址；遇到「查詢過於頻繁」或安全性阻擋就換下一個/放棄。"""
+    global _mops_count, _mops_fail
+    if _mops_fail >= 3:
+        raise RuntimeError("觀測站連續失敗，本次掃描略過其餘補抓")
+    if _mops_count >= MOPS_MAX_FETCH:
+        raise RuntimeError(f"本次已補抓 {MOPS_MAX_FETCH} 份，其餘下次掃描再補")
+    _mops_count += 1
+    errs = []
+    for host in MOPS_HOSTS:
+        try:
+            r = (requests.post(host + path, data=data, headers=UA, timeout=40) if data
+                 else requests.get(host + path, headers=UA, timeout=40))
+            txt = _decode(r.content)
+            if not r.ok:
+                errs.append(f"{host} HTTP {r.status_code}")
+            elif re.search(r"查詢過於頻繁|FOR SECURITY REASONS|CAN NOT BE ACCESSED|資料庫中查無需求資料", txt):
+                plain = re.sub(r"<[^>]+>|\s+", " ", txt)[:80].strip()
+                errs.append(f"{host}: {plain}")
+            elif "<table" not in txt.lower():
+                errs.append(f"{host}: 沒有表格 ({len(txt)} 字)")
+            else:
+                time.sleep(4)                                 # 觀測站對連續查詢很敏感
+                _mops_fail = 0
+                return txt
+        except requests.RequestException as e:
+            errs.append(f"{host}: {type(e).__name__}")
+        time.sleep(4)
+    _mops_fail += 1
+    raise RuntimeError("；".join(errs))
+
+
+def mops_revenue(ym: str, typek: str) -> dict:
+    """觀測站月營收彙總表。ym='11510'，typek='sii' (上市) / 'otc' (上櫃)。
+    回傳 {code: [當月營收(千元), 年增%, 月增%]}。用金額自己驗算年增率，欄位位置不對就整份不用。"""
+    y, m = int(ym[:3]), int(ym[3:])
+    html = _mops(f"/nas/t21/{typek}/t21sc03_{y}_{m}_0.html")
+    out, good, bad = {}, 0, 0
+    for t in _html_tables(html):
+        for r in t:
+            # 資料列: 代號, 名稱, 當月營收, 上月營收, 去年當月營收, 上月比較增減%, 去年同月增減%, 當月累計, 去年累計, 前期比較%, 備註
+            if len(r) < 10 or not re.fullmatch(r"[1-9]\d{3}", r[0]):
+                continue
+            cur, prev, ly, mom, yoy = _num(r[2]), _num(r[3]), _num(r[4]), _num(r[5]), _num(r[6])
+            if cur is None:
+                continue
+            if ly and yoy is not None:
+                if abs((cur / ly - 1) * 100 - yoy) < 0.2:
+                    good += 1
+                else:
+                    bad += 1
+            out[r[0]] = [cur, yoy, mom]
+    if not out or bad > max(5, 0.1 * (good + bad)):
+        raise RuntimeError(f"月營收表欄位對不上 ({len(out)} 列，驗算不符 {bad}/{good + bad})")
+    return out
+
+
+def mops_eps(q: str, typek: str) -> dict:
+    """觀測站綜合損益表彙總表 (各業別一個表)。q='115Q3'。回傳 {code: 年初累計基本 EPS}。"""
+    y, s = q.split("Q")
+    html = _mops("/mops/web/ajax_t163sb04", {"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1,
+                                              "isQuery": "Y", "TYPEK": typek, "year": y, "season": f"{int(s):02d}"})
+    out = {}
+    for t in _html_tables(html):
+        hdr = next((r for r in t if "公司代號" in r), None)
+        if not hdr:
+            continue
+        ic = hdr.index("公司代號")
+        ie = next((k for k, h in enumerate(hdr) if "每股盈餘" in h and "稀釋" not in h), None)
+        if ie is None:
+            continue
+        for r in t:
+            if len(r) == len(hdr) and re.fullmatch(r"[1-9]\d{3}", r[ic]):
+                v = _num(r[ie])
+                if v is not None:
+                    out[r[ic]] = v
+    if not out:
+        raise RuntimeError("財報彙總表找不到 EPS 欄")
+    return out
+
+
+def _ym_add(ym: str, k: int) -> str:
+    y, m = int(ym[:3]), int(ym[3:]) - 1 + k
+    return f"{y + m // 12}{m % 12 + 1:02d}"
+
+
+def _q_add(q: str, k: int) -> str:
+    y, s = map(int, q.split("Q"))
+    n = y * 4 + s - 1 + k
+    return f"{n // 4}Q{n % 4 + 1}"
+
+
+def _q_key(q: str) -> int:
+    y, s = map(int, q.split("Q"))
+    return y * 4 + s
+
+
+def _latest_season(today: dt.date) -> str:
+    """依法定公告期限推最新已公告的季: Q1 5/15、Q2 8/14、Q3 11/14、年報 3/31。"""
+    y = today.year - 1911
+    md = (today.month, today.day)
+    if md > (11, 14):
+        return f"{y}Q3"
+    if md > (8, 14):
+        return f"{y}Q2"
+    if md > (5, 15):
+        return f"{y}Q1"
+    if md > (3, 31):
+        return f"{y - 1}Q4"
+    return f"{y - 1}Q3"
+
+
+def update_fundamentals(path: str, rev: dict, eps: dict, markets: dict, today: dt.date) -> dict:
+    """rev/eps: 今天 OpenAPI 抓到的最新一期 (monthly_revenue()/eps_latest() 的結果)；
+    markets: {code: 'TW'/'TWO'}。回傳 {code: {"rev": [[年月, 營收千元, 年增%, 月增%] ×6], "eps": [[季, 單季EPS] ×4]}}。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception:  # noqa: BLE001
+        st = {}
+    st.setdefault("rev", {})
+    st.setdefault("eps", {})
+    notes = []
+    # 1) 今天 OpenAPI 的最新一期併進去
+    for code, v in rev.items():
+        if v.get("rev_month") and v.get("rev_amt") is not None:
+            st["rev"].setdefault(v["rev_month"], {})[code] = [v["rev_amt"], v.get("rev_yoy"), v.get("rev_mom")]
+    for code, v in eps.items():
+        if v.get("eps_q") and v.get("eps") is not None and re.fullmatch(r"\d{3}Q[1-4]", v["eps_q"]):
+            st["eps"].setdefault(v["eps_q"], {}).setdefault(code, v["eps"])   # 觀測站抓到的優先，不覆蓋
+    by_mkt = {"sii": {c for c, m in markets.items() if m != "TWO"}, "otc": {c for c, m in markets.items() if m == "TWO"}}
+
+    def missing(bucket: dict, typek: str, ratio: float) -> bool:
+        u = by_mkt[typek]
+        return bool(u) and len(u & set(bucket)) < ratio * len(u)
+
+    # 2) 補月營收: 最近 6 個月，哪個市場缺太多就從觀測站抓那個月
+    last_m = max([k for k in st["rev"] if st["rev"][k]] + [v["rev_month"] for v in rev.values() if v.get("rev_month")],
+                 default=_ym_add(f"{today.year - 1911}{today.month:02d}", -1))
+    months = [_ym_add(last_m, -k) for k in range(5, -1, -1)]
+    nrev = 0
+    for ym in reversed(months):
+        for typek in ("sii", "otc"):
+            b = st["rev"].setdefault(ym, {})
+            if missing(b, typek, 0.8):
+                try:
+                    part = mops_revenue(ym, typek)
+                    b.update(part)
+                    nrev += 1
+                    _log(f"觀測站月營收 {ym} {typek}: {len(part)} 檔")
+                except Exception as e:  # noqa: BLE001
+                    _log(f"觀測站月營收 {ym} {typek} 失敗: {e}")
+                    notes.append(f"營收{ym}{'上市' if typek == 'sii' else '上櫃'}缺")
+    # 3) 補財報 EPS: 近 4 季單季 = 累計相減，需要 5 個累計季 (例: 115Q3,Q2,Q1 + 114Q4,Q3)
+    last_q = max([k for k in st["eps"] if st["eps"][k]] + [_latest_season(today)], key=_q_key)
+    singles = [_q_add(last_q, -k) for k in range(3, -1, -1)]
+    need = set()
+    for q in singles:
+        need.add(q)
+        if not q.endswith("Q1"):
+            need.add(_q_add(q, -1))
+    done = st.setdefault("mops_eps_done", {})          # 哪些季別/市場已經用觀測站的數字 (確定是年初累計)
+    neps = 0
+    for q in sorted(need, key=_q_key, reverse=True):
+        for typek in ("sii", "otc"):
+            b = st["eps"].setdefault(q, {})
+            if typek not in done.get(q, []):
+                try:
+                    part = mops_eps(q, typek)
+                    b.update(part)                               # 觀測站覆蓋 OpenAPI
+                    neps += 1
+                    if len(by_mkt[typek] & set(part)) >= 0.7 * len(by_mkt[typek]):   # 財報季還沒公告完就明天再抓
+                        done.setdefault(q, []).append(typek)
+                    _log(f"觀測站財報 {q} {typek}: {len(part)} 檔")
+                except Exception as e:  # noqa: BLE001
+                    _log(f"觀測站財報 {q} {typek} 失敗: {e}")
+                    notes.append(f"EPS{q}{'上市' if typek == 'sii' else '上櫃'}缺")
+    # 4) 只留最近幾期，存檔 (排序固定，資料沒變就不會產生新的 commit)
+    st["rev"] = {k: st["rev"][k] for k in sorted(st["rev"])[-REV_KEEP:] if st["rev"][k]}
+    st["eps"] = {k: st["eps"][k] for k in sorted(st["eps"], key=_q_key)[-EPS_KEEP:] if st["eps"][k]}
+    st["mops_eps_done"] = {k: sorted(v) for k, v in done.items() if k in st["eps"]}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    # 5) 每檔整理
+    out = {}
+    codes = set(markets)
+    for code in codes:
+        rv = []
+        for ym in months:
+            x = st["rev"].get(ym, {}).get(code)
+            rv.append([ym] + (x if x else [None, None, None]))
+        ep = []
+        for s in singles:
+            cum = st["eps"].get(s, {}).get(code)
+            if s.endswith("Q1"):
+                v = cum
+            else:
+                prev = st["eps"].get(_q_add(s, -1), {}).get(code)
+                v = None if cum is None or prev is None else round(cum - prev, 2)
+            ep.append([s, v])
+        if any(x[1] is not None for x in rv) or any(x[1] is not None for x in ep):
+            out[code] = {"rev": rv, "eps": ep}
+    STATUS["fund"] = (f"營收 {months[0]}~{months[-1]}、EPS {singles[0]}~{singles[-1]}"
+                      f"（觀測站補抓 營收{nrev}份/財報{neps}份{'；' + '、'.join(notes[:6]) if notes else ''}）")
+    _log("歷史營收/EPS " + STATUS["fund"])
     return out
