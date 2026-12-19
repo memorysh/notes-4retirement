@@ -127,6 +127,16 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
 .badge.NEUTRAL{background:var(--line);color:var(--muted)}
 #members{margin-top:12px}
 #members h3{font-size:13.5px;margin:0 0 6px}
+#rot{margin-top:10px}
+#rot svg#rrg{display:block;max-width:100%;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer}
+.rotbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.rotbar .tab{padding:2px 10px;font-size:12px}
+.qd{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600;color:var(--qc);border:1px solid var(--qc)}
+svg.spark{vertical-align:middle}
+.minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.mini{border:1px solid var(--line);border-radius:8px;padding:6px}
+.mini svg{display:block}
+#chart:has(.minis){height:auto}
 </style>
 </head>
 <body>
@@ -160,6 +170,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
       <span class="sub" id="meta"></span>
     </div>
     <div id="sectors"></div>
+    <div id="rot"></div>
     <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
       <div class="empty" id="empty">載入中…</div></div>
     <div id="funnel" class="sub" style="margin-top:10px"></div>
@@ -488,6 +499,15 @@ STRATS.push({
   checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
   statuses: {UP: "類股起漲", DOWN: "類股起跌", NEUTRAL: "中性"},
 });
+STRATS.push({
+  id: "rotation", name: "類股輪動", dir: "mix", view: true, rotView: true,
+  desc: "相對強弱輪動圖：每個類股對大盤（全市場等權）的相對強弱和它的動能，分成領先／轉弱／落後／轉強四區，多半順時針繞。從落後跨進轉強、站上月線比例回升、成交值占比放大、起漲訊號變多，都是資金可能輪到的跡象。點類股看近 20 日走勢和成員。",
+  params: [["tail", "輪動圖尾巴", "天（1～20）", 1, 8], ["br_rise", "廣度回升 ≥ %", "站上月線比例，比近 10 日低點", 100, 0.2],
+    ["flow", "資金流入：成交值占比 ≥ 倍", "近5日 / 近20日", 1, 1.2], ["sig_min", "起漲訊號增加：近5日 ≥", "檔，且多於前5日", 1, 2],
+    ["min_n", "成員至少", "檔", 1, 3], ["show_theme", "顯示", "1=產業+題材 2=只看題材 0=只看產業", 1, 1]],
+  checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
+  statuses: {LEAD: "領先", WEAK: "轉弱", LAG: "落後", IMPR: "轉強"},
+});
 const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
 
 // ---- 觀察清單 (localStorage) ----
@@ -545,7 +565,7 @@ function buildStratBar() {
 }
 function selectStrategy(id) {
   S = SBYID[id]; store.set("bo_strategy", id);
-  filter = "ALL"; sortKey = null; selected = null; selSector = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = "";
+  filter = "ALL"; sortKey = null; selected = null; selSector = null; selRot = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = "";
   buildStratBar(); buildParamInputs(); loadParams(); fillParamInputs(); compute();
 }
 function buildParamInputs() {
@@ -588,9 +608,11 @@ function makeRow(m, st, checks) {
 }
 function compute() {
   rows = []; near = [];
+  if (!S.rotView) $("#rot").innerHTML = "";
   if (!stocks.length) { $("#funnel").textContent = ""; render(); return; }
   evalAll();
   if (S.sectorView) { renderMarket(); computeSectors(); return; }
+  if (S.rotView) { renderMarket(); computeRotation(); return; }
   if (S.id !== "qm" && S.id !== "watch" && !("chg" in stocks[0])) {
     $("#funnel").innerHTML = `<span class="warn">這天的資料是舊版</span>，還沒有「${esc(S.name)}」需要的指標；下次掃描（或按「重新掃描」）之後就會有。`;
     render(); return;
@@ -664,6 +686,7 @@ function badge(st) {
 }
 function render() {
   if (S.sectorView) return renderSectorTable();
+  if (S.rotView) return renderRotation();
   sizeRows();
   const cols = allCols();
   // 狀態分頁
@@ -824,7 +847,7 @@ function showSector(name) {
   document.querySelectorAll("#members tbody tr").forEach(tr => tr.onclick = () => showMember(tr.dataset.code, g));
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
-async function showMember(code, g) {
+async function showMember(code, g, back = () => showSector(g.name)) {
   const m = stocks.find(x => x.code === code); if (!m) return;
   const i = {code, name: m.name, industry: m.industry, m};
   $("#cTitle").textContent = `${code} ${m.name}　${g.name} 成員`;
@@ -832,10 +855,252 @@ async function showMember(code, g) {
     [["收盤", m.close], ["今日", cell(m.chg, "pct0") + "%"], ["20日", cell(m.ret_1m, "pct0") + "%"], ["RS", cell(m.rs, "pct0")]]
       .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("") +
     ` <a href="https://tw.tradingview.com/chart/?symbol=${m.market === "TWO" ? "TPEX" : "TWSE"}%3A${encodeURIComponent(code)}" target="_blank" rel="noopener">TradingView ↗</a>`;
-  $("#backSector").onclick = e => { e.preventDefault(); showSector(g.name); };
+  $("#backSector").onclick = e => { e.preventDefault(); back(); };
   const resp = await fetchChart(code);
   await drawCandles(i, [], resp);
 }
+
+// ======================================================================
+// 類股輪動: 相對強弱輪動圖 (RRG) + 各族群近 20 日廣度、成交值占比、起漲訊號數、法人
+// ======================================================================
+const QUAD = {LEAD: ["領先", "#d93838"], WEAK: ["轉弱", "#d48a00"], LAG: ["落後", "#22915a"], IMPR: ["轉強", "#2563d9"]};
+const quadOf = (x, y) => x == null || y == null ? null : x >= 100 ? (y >= 100 ? "LEAD" : "WEAK") : (y >= 100 ? "IMPR" : "LAG");
+let rotRows = [], selRot = null;
+const sum = a => (a || []).reduce((s, v) => s + (v || 0), 0);
+const lastOk = a => { for (let k = (a || []).length - 1; k >= 0; k--) if (a[k] != null) return a[k]; return null; };
+function computeRotation() {
+  const R = current?.rotation;
+  if (!R?.groups?.length) {
+    rotRows = [];
+    $("#funnel").innerHTML = `<span class="warn">這天的資料還沒有類股輪動指標</span>；新版程式下次掃描（或按「重新掃描」）之後就會有，只保留最近 20 天。`;
+    renderRotation(); return;
+  }
+  const G = R.groups.filter(g => g.n >= P.min_n && (P.show_theme >= 2 ? g.kind === "題材" : P.show_theme <= 0 ? g.kind === "產業" : true));
+  const byCode = Object.fromEntries(stocks.map(m => [m.code, m]));
+  const memOf = name => (current.sectors || []).find(s => s.name === name)?.codes || [];
+  rotRows = G.map(g => {
+    const n = g.rr.length, x = g.rr[n - 1], y = g.rm[n - 1], quad = quadOf(x, y);
+    const past = k => quadOf(g.rr[n - 1 - k], g.rm[n - 1 - k]);
+    const from = [2, 3, 4, 5].map(past).find(q => q && q !== quad) || null;   // 5 天內是從哪個象限過來
+    const br = g.br[n - 1], br10 = g.br.slice(-10).filter(v => v != null), br5 = g.br[n - 6];
+    const sh5 = sum(g.sh.slice(-5)) / 5, sh20 = sum(g.sh) / g.sh.filter(v => v != null).length;
+    const flow = sh20 ? sh5 / sh20 : null;
+    const up5 = g.up ? sum(g.up.slice(-5)) : null, upPrev = g.up ? sum(g.up.slice(-10, -5)) : null;
+    const dn5 = g.dn ? sum(g.dn.slice(-5)) : null;
+    const inst10 = g.inst ? sum(g.inst) : null, inst3 = g.inst ? sum(g.inst.slice(-3)) : null, instPrev = g.inst ? sum(g.inst.slice(0, -3)) : null;
+    const up = [], dn = [];
+    if (quad === "IMPR" && from === "LAG") up.push("落後→轉強");
+    if (quad === "LEAD" && from === "IMPR") up.push("轉強→領先");
+    if (br != null && br10.length && br - Math.min(...br10) >= P.br_rise && br > br5) up.push("廣度回升");
+    if (flow != null && flow >= P.flow) up.push("資金流入");
+    if (up5 != null && up5 >= P.sig_min && up5 > upPrev) up.push(`起漲訊號增加 ${upPrev}→${up5}`);
+    if (inst3 != null && inst3 > 0 && instPrev < 0) up.push("法人轉買");
+    if (quad === "WEAK" && from === "LEAD") dn.push("領先→轉弱");
+    if (quad === "LAG" && from === "WEAK") dn.push("轉弱→落後");
+    if (br != null && br10.length && Math.max(...br10) - br >= P.br_rise && br < br5) dn.push("廣度轉弱");
+    if (flow != null && flow <= 1 / P.flow) dn.push("資金流出");
+    if (inst3 != null && inst3 < 0 && instPrev > 0) dn.push("法人轉賣");
+    // 可能輪動: 剛從落後進入轉強 (轉好跡象多於轉弱)，或在落後／轉強區且轉好跡象比轉弱多 2 項以上
+    const hot = (up.includes("落後→轉強") && up.length > dn.length) || ((quad === "IMPR" || quad === "LAG") && up.length - dn.length >= 2);
+    const mem = memOf(g.name).map(c => byCode[c]).filter(Boolean);
+    return {...g, x, y, quad, from, brNow: br, br_prev: br10.length ? br10[0] : null, flow, shNow: g.sh[n - 1], up5, upPrev, dn5, inst10,
+      tags_up: up, tags_dn: dn, hot, score: up.length - dn.length, mem};
+  });
+  rotRows.sort((a, b) => (b.hot - a.hot) || (b.score - a.score) || ((b.y ?? 0) - (a.y ?? 0)));
+  const cnt = q => rotRows.filter(g => g.quad === q).length;
+  $("#funnel").innerHTML = `<b>類股輪動</b>　共 ${rotRows.length} 個族群　` +
+    Object.entries(QUAD).map(([q, [t, c]]) => `<span style="color:${c}">${t} ${cnt(q)}</span>`).join("　") +
+    `　<span class="sub">相對強弱以${esc(R.bench || "全市場等權")}為基準（${R.rs_fast}日／${R.rs_slow}日平均比值），動能 = 和 ${R.mom_lag} 天前相比。通常照「領先 → 轉弱 → 落後 → 轉強」順時針繞，從落後跨進轉強的可能是下一個輪到的。</span>`;
+  renderRotation();
+}
+function rotVisible() {
+  const q = $("#q").value.trim().toLowerCase();
+  let r = rotRows.filter(g => (filter === "ALL" || (filter === "HOT" ? g.hot : g.quad === filter)) && (!q || g.name.toLowerCase().includes(q)));
+  if (sortKey) r = [...r].sort((a, b) => { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
+  return r;
+}
+// 小走勢圖 (表格裡)
+function spark(vals, opt = {}) {
+  const w = opt.w || 64, h = opt.h || 18, v = (vals || []).map(x => x == null ? null : +x);
+  const ok = v.filter(x => x != null); if (!ok.length) return "—";
+  let lo = opt.lo ?? Math.min(...ok), hi = opt.hi ?? Math.max(...ok); if (hi === lo) { hi += 1; lo -= 1; }
+  const X = k => (k / Math.max(1, v.length - 1)) * (w - 2) + 1, Y = x => h - 1 - (x - lo) / (hi - lo) * (h - 2);
+  if (opt.bars) {
+    const bw = Math.max(1, (w - 2) / v.length - 1), z = Y(Math.max(lo, Math.min(hi, 0)));
+    return `<svg class="spark" width="${w}" height="${h}">` + v.map((x, k) => x == null || x === 0 ? "" :
+      `<rect x="${(k * (w - 2) / v.length + 1).toFixed(1)}" y="${Math.min(Y(x), z).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(Y(x) - z)).toFixed(1)}" fill="${x >= 0 ? "var(--up)" : "var(--down)"}"/>`).join("") + "</svg>";
+  }
+  const pts = v.map((x, k) => x == null ? null : `${X(k).toFixed(1)},${Y(x).toFixed(1)}`).filter(Boolean).join(" ");
+  const c = ok.at(-1) >= ok[0] ? "var(--up)" : "var(--down)";
+  return `<svg class="spark" width="${w}" height="${h}"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.5"/></svg>`;
+}
+const ROT_COLS = [["name", "類股", "l"], ["quad", "象限", "l"], ["tags", "訊號", "l"], ["n", "檔數"], ["x", "相對強弱"], ["y", "動能"],
+  ["brNow", "站上月線（20日）"], ["shNow", "成交值占比（20日）"], ["up5", "起漲訊號 5日（20日）"], ["inst10", "法人 10日(億)"]];
+function renderRotation() {
+  $("#sectors").innerHTML = ""; $("#nearCard").style.display = "none";
+  const tabs = [["ALL", "全部", rotRows.length], ["HOT", "★ 可能輪動", rotRows.filter(g => g.hot).length],
+    ...Object.entries(QUAD).map(([q, [t]]) => [q, t, rotRows.filter(g => g.quad === q).length])];
+  $("#tabs").innerHTML = tabs.map(([f, t, n]) => `<button class="tab ${filter === f ? "on" : ""}" data-f="${f}">${t} ${n}</button>`).join("");
+  document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; renderRotation(); });
+  const r = rotVisible();
+  drawRRG(r);
+  $("#tbl thead").innerHTML = "<tr>" + ROT_COLS.map(([k, t, f]) => `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${t}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; if (k === "tags") return; sortAsc = sortKey === k ? !sortAsc : false; sortKey = k; renderRotation(); });
+  const pct = v => v == null ? "—" : (v * 100).toFixed(0) + "%";
+  const R = current?.rotation || {};
+  $("#tbl tbody").innerHTML = r.map(g => `<tr class="${g.name === selRot ? "sel" : ""}" data-name="${esc(g.name)}">
+    <td class="l">${g.hot ? '<span class="star on">★</span> ' : ""}<b>${esc(g.name)}</b>${g.kind === "題材" ? '<span class="kind">題材</span>' : ""}</td>
+    <td class="l">${g.quad ? `<span class="qd" style="--qc:${QUAD[g.quad][1]}">${QUAD[g.quad][0]}</span>` : "—"}${g.from && g.quad ? ` <span class="sub">← ${QUAD[g.from][0]}</span>` : ""}</td>
+    <td class="l">${g.tags_up.map(t => `<span class="tag up">${esc(t)}</span>`).join("")}${g.tags_dn.map(t => `<span class="tag down">${esc(t)}</span>`).join("")}</td>
+    <td>${g.n}</td><td>${cell(g.x)}</td><td>${cell(g.y)}</td>
+    <td title="10 天前 ${pct(g.br_prev)}">${spark(g.br, {lo: 0, hi: 1})} ${pct(g.brNow)}</td>
+    <td title="近5日／近20日 ${g.flow == null ? "—" : g.flow.toFixed(2)} 倍">${spark(g.sh)} ${g.shNow == null ? "—" : g.shNow.toFixed(2) + "%"}</td>
+    <td title="前 5 日 ${g.upPrev ?? "—"} 檔">${R.sig_ok ? spark(g.up, {bars: true, lo: 0}) + " " + g.up5 : "—"}</td>
+    <td>${g.inst ? spark(g.inst, {bars: true}) + " " + cell(Math.round(g.inst10 * 10) / 10, "signed") : "—"}</td></tr>`).join("");
+  $("#empty").style.display = r.length ? "none" : "block";
+  $("#empty").textContent = rotRows.length ? "沒有符合篩選的族群" : "這天沒有類股輪動資料";
+  document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showRot(tr.dataset.name));
+}
+// 輪動圖 (SVG，依容器寬度畫，手機也看得清楚)
+function drawRRG(r) {
+  const box = $("#rot");
+  if (!rotRows.length) { box.innerHTML = ""; return; }
+  const tail = Math.max(1, Math.min(20, Math.round(P.tail || 10)));
+  const lab = store.get("bo_rot_lab", "key");
+  const W = Math.max(300, box.clientWidth || 600), H = Math.round(Math.min(W * 0.8, 520));
+  const pad = 26, pts = r.map(g => ({g, p: g.rr.slice(-tail).map((x, k) => [x, g.rm.slice(-tail)[k]]).filter(([x, y]) => x != null && y != null)})).filter(o => o.p.length);
+  // 範圍: 依「最新一天」的點決定，少數離很遠的類股不讓其他擠成一團 (超出的貼在邊上、畫空心圈)
+  const q85 = a => { const v = a.map(Math.abs).sort((p, q) => p - q); return v.length ? v[Math.min(v.length - 1, Math.floor(v.length * 0.85))] : 0; };
+  const hx0 = pts.map(o => o.p.at(-1)[0] - 100), hy0 = pts.map(o => o.p.at(-1)[1] - 100);
+  const dx = Math.max(0.5, Math.min(Math.max(...hx0.map(Math.abs)), q85(hx0) * 1.5) * 1.12);
+  const dy = Math.max(0.5, Math.min(Math.max(...hy0.map(Math.abs)), q85(hy0) * 1.5) * 1.12);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const X = x => clamp(pad + (x - 100 + dx) / (2 * dx) * (W - 2 * pad), pad, W - pad), Y = y => clamp(H - pad - (y - 100 + dy) / (2 * dy) * (H - 2 * pad), pad, H - pad);
+  const outside = ([x, y]) => Math.abs(x - 100) > dx || Math.abs(y - 100) > dy;
+  const cx = X(100), cy = Y(100);
+  let s = `<svg id="rrg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="touch-action:manipulation">`;
+  const qbg = [["IMPR", pad, pad, cx, cy], ["LEAD", cx, pad, W - pad, cy], ["LAG", pad, cy, cx, H - pad], ["WEAK", cx, cy, W - pad, H - pad]];
+  for (const [q, x0, y0, x1, y1] of qbg) s += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="${QUAD[q][1]}" opacity=".07"/>`;
+  s += `<line x1="${pad}" y1="${cy}" x2="${W - pad}" y2="${cy}" stroke="var(--line)"/><line x1="${cx}" y1="${pad}" x2="${cx}" y2="${H - pad}" stroke="var(--line)"/>`;
+  const ql = (q, x, y, a) => `<text x="${x}" y="${y}" text-anchor="${a}" font-size="13" font-weight="700" fill="${QUAD[q][1]}" opacity=".75">${QUAD[q][0]}</text>`;
+  s += ql("IMPR", pad + 4, pad + 14, "start") + ql("LEAD", W - pad - 4, pad + 14, "end") + ql("LAG", pad + 4, H - pad - 6, "start") + ql("WEAK", W - pad - 4, H - pad - 6, "end");
+  s += `<text x="${W - pad}" y="${cy - 4}" text-anchor="end" font-size="10.5" fill="var(--muted)">相對強弱 →</text><text x="${cx + 4}" y="${pad - 8}" font-size="10.5" fill="var(--muted)">↑ 動能</text>`;
+  const any = selRot && pts.some(o => o.g.name === selRot);
+  const placed = [], labels = [];
+  // 畫的順序: 一般 → 重點 → 選取的 (後畫的在上面)
+  const pri = o => o.g.name === selRot ? 2 : o.g.hot ? 1 : 0;
+  pts.sort((a, b) => pri(a) - pri(b));
+  for (const o of pts) {
+    const g = o.g, c = QUAD[g.quad]?.[1] || "#999", sel = g.name === selRot, dim = any && !sel;
+    const xy = o.p.map(([x, y]) => [X(x), Y(y)]);
+    const op = dim ? 0.18 : 1;
+    s += `<g opacity="${op}" data-name="${esc(g.name)}" class="rg">`;
+    const showTail = sel || g.hot || lab === "all" || (lab === "key" && g.tags_up.length + g.tags_dn.length >= 2);
+    if (showTail && xy.length > 1) s += `<polyline points="${xy.map(p => p.map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${c}" stroke-width="${sel ? 2.5 : g.hot ? 1.8 : 1.1}" opacity="${sel || g.hot ? .9 : .45}"/>`;
+    if (showTail) xy.slice(0, -1).forEach(([x, y]) => s += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sel ? 2.2 : 1.5}" fill="${c}" opacity=".6"/>`);
+    const [hx, hy] = xy.at(-1);
+    const out = outside(o.p.at(-1));
+    s += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${sel ? 7 : g.hot ? 6 : 4.5}" fill="${out ? "var(--card)" : c}" stroke="${out ? c : "var(--card)"}" stroke-width="${out ? 2.5 : 1.5}"><title>${esc(g.name)}　${QUAD[g.quad]?.[0] || ""}　相對強弱 ${g.x}　動能 ${g.y}</title></circle>`;
+    s += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="14" fill="transparent"/></g>`;   // 手指好點
+    if (lab === "all" || (!dim && (sel || (lab === "key" && (g.hot || g.tags_up.length + g.tags_dn.length >= 2))))) labels.push({g, hx, hy, c, sel, hot: g.hot, op});
+  }
+  // 名稱: 重要的先放，和已放的重疊就換位置，都放不下就不標
+  labels.sort((a, b) => (b.sel - a.sel) || (b.hot - a.hot));
+  for (const L of labels) {
+    const tw = L.g.name.length * 11.5 + 4, th = 14;
+    const cand = [[8, -7], [-8 - tw, -7], [-tw / 2, -22], [-tw / 2, 8], [8, 4], [-8 - tw, 4]];
+    const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const [ox, oy] of cand) {
+      const bb = {x: L.hx + ox, y: L.hy + oy, w: tw, h: th};
+      if (bb.x < 0 || bb.x + tw > W || bb.y < 0 || bb.y + th > H) continue;
+      if (placed.some(p => hit(p, bb))) continue;
+      placed.push(bb);
+      s += `<text x="${(bb.x + 2).toFixed(1)}" y="${(bb.y + 11).toFixed(1)}" font-size="11.5" font-weight="${L.sel || L.hot ? 700 : 400}" fill="${L.c}" paint-order="stroke" stroke="var(--card)" stroke-width="3" opacity="${L.op}" class="rl" data-name="${esc(L.g.name)}">${esc(L.g.name)}</text>`;
+      break;
+    }
+  }
+  s += "</svg>";
+  const R = current.rotation, d0 = R.dates[Math.max(0, R.dates.length - tail)], d1 = R.dates.at(-1);
+  box.innerHTML = `<div class="rotbar"><span class="sub">輪動圖：${esc(d0)} → ${esc(d1)}（尾巴 ${tail} 天，實心點是最新一天，空心圈 = 超出範圍貼在邊上）</span><span class="grow"></span>
+    <span class="sub">名稱</span>${[["key", "重點"], ["all", "全部"], ["off", "只標選取"]].map(([k, t]) => `<button class="tab ${lab === k ? "on" : ""}" data-lab="${k}">${t}</button>`).join("")}</div>${s}`;
+  box.querySelectorAll("[data-lab]").forEach(b => b.onclick = () => { store.set("bo_rot_lab", b.dataset.lab); drawRRG(rotVisible()); });
+  box.querySelectorAll(".rg, .rl").forEach(el => el.onclick = () => showRot(el.dataset.name));
+}
+// 點族群: 近 20 日四張小圖 + 成員
+function miniChart(title, vals, dates, opt = {}) {
+  const W = 300, H = 120, l = 34, rgt = 6, t = 18, b = 18;
+  const v = (vals || []).map(x => x == null ? null : +x), ok = (opt.series ? opt.series.flatMap(sr => sr[0]) : v).filter(x => x != null).map(Number);
+  if (!ok.length) return `<div class="mini"><div class="mt">${esc(title)}</div><div class="empty" style="padding:30px">沒有資料</div></div>`;
+  let lo = opt.lo ?? Math.min(...ok), hi = opt.hi ?? Math.max(...ok);
+  if (opt.bars) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (opt.ref != null) { lo = Math.min(lo, opt.ref); hi = Math.max(hi, opt.ref); }
+  if (hi === lo) { hi += 1; lo -= opt.bars ? 0 : 1; }
+  const X = k => l + (k + (opt.bars ? 0.5 : 0)) / Math.max(1, v.length - (opt.bars ? 0 : 1)) * (W - l - rgt), Y = x => t + (hi - x) / (hi - lo) * (H - t - b);
+  const f = opt.fmt || (x => (+x).toFixed(1));
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="height:auto">`;
+  s += `<text x="${l}" y="12" font-size="11" fill="var(--ink)" font-weight="600">${esc(title)}</text><text x="${W - rgt}" y="12" font-size="11" text-anchor="end" fill="var(--muted)">最新 ${f(lastOk(v))}</text>`;
+  for (const yv of [hi, lo]) s += `<text x="${l - 4}" y="${(Y(yv) + 4).toFixed(1)}" font-size="9.5" text-anchor="end" fill="var(--muted)">${f(yv)}</text>`;
+  if (opt.ref != null) s += `<line x1="${l}" x2="${W - rgt}" y1="${Y(opt.ref).toFixed(1)}" y2="${Y(opt.ref).toFixed(1)}" stroke="var(--muted)" stroke-dasharray="3 3" opacity=".6"/>`;
+  s += `<line x1="${l}" x2="${W - rgt}" y1="${H - b}" y2="${H - b}" stroke="var(--line)"/>`;
+  if (opt.bars) {
+    const bw = (W - l - rgt) / v.length * 0.7, z = Y(0);
+    v.forEach((x, k) => { if (x) s += `<rect x="${(X(k) - bw / 2).toFixed(1)}" y="${Math.min(Y(x), z).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, Math.abs(Y(x) - z)).toFixed(1)}" fill="${x >= 0 ? "var(--up)" : "var(--down)"}" opacity=".8"/>`; });
+  } else {
+    (opt.series || [[v, opt.color || "var(--accent)"]]).forEach(([vs, c]) => {
+      s += `<polyline points="${vs.map((x, k) => x == null ? null : `${X(k).toFixed(1)},${Y(x).toFixed(1)}`).filter(Boolean).join(" ")}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    });
+  }
+  if (dates?.length) s += `<text x="${l}" y="${H - 4}" font-size="9.5" fill="var(--muted)">${esc(dates[0].slice(5))}</text><text x="${W - rgt}" y="${H - 4}" font-size="9.5" text-anchor="end" fill="var(--muted)">${esc(dates.at(-1).slice(5))}</text>`;
+  return `<div class="mini">${s}</svg>${opt.note ? `<div class="sub">${opt.note}</div>` : ""}</div>`;
+}
+function showRot(name) {
+  const g = rotRows.find(x => x.name === name); if (!g) return;
+  if (selRot === name && $("#chartCard").style.display !== "none") {     // 再點一次 = 取消選取
+    selRot = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = ""; renderRotation(); return;
+  }
+  selRot = name; selected = null; renderRotation();
+  const R = current.rotation, pc = v => (v * 100).toFixed(0) + "%";
+  $("#chartCard").style.display = "block";
+  $("#cTitle").textContent = `${g.name}${g.kind === "題材" ? "（題材）" : ""}　類股輪動（近 ${R.dates.length} 個交易日，${g.n} 檔）`;
+  $("#cKv").innerHTML = [["象限", (QUAD[g.quad]?.[0] || "—") + (g.from ? `（5 天內從${QUAD[g.from][0]}）` : "")], ["相對強弱", g.x], ["動能", g.y],
+    ["站上月線", g.brNow == null ? "—" : pc(g.brNow)], ["成交值占比", g.shNow == null ? "—" : g.shNow.toFixed(2) + "%"],
+    ["起漲訊號 5 日", R.sig_ok ? `${g.up5}（前 5 日 ${g.upPrev}）` : "—"]]
+    .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
+  $("#maLegend").style.display = "none"; $("#tfBtns").style.display = "none"; $("#sigLegend").innerHTML = ""; $("#fund").innerHTML = "";
+  $("#lineLegend").innerHTML = (g.tags_up.map(t => `<span class="tag up">${esc(t)}</span>`).join("") + g.tags_dn.map(t => `<span class="tag down">${esc(t)}</span>`).join("")) || "";
+  if (chart) { chart.remove(); chart = null; maS = {}; }
+  if (sChart) { sChart.remove(); sChart = null; }
+  const D = R.dates;
+  $("#chart").innerHTML = `<div class="minis">` +
+    miniChart("相對強弱與動能", g.rr, D, {series: [[g.rr, "var(--accent)"], [g.rm, "#e0a100"]], ref: 100, fmt: x => (+x).toFixed(1),
+      note: '<span style="color:var(--accent)">━ 相對強弱</span>　<span style="color:#e0a100">━ 動能</span>　虛線 100 以上 = 比大盤強／正在變強'}) +
+    miniChart("站上 20 日線比例", g.br, D, {lo: 0, hi: 1, ref: 0.5, fmt: x => (x * 100).toFixed(0) + "%"}) +
+    miniChart("成交值占全市場", g.sh, D, {fmt: x => (+x).toFixed(2) + "%"}) +
+    (R.sig_ok ? miniChart("每天新出現的起漲訊號（檔）", g.up, D, {bars: true, fmt: x => Math.round(x)}) : "") +
+    (g.inst ? miniChart("外資＋投信買賣超（億元）", g.inst, R.inst_dates, {bars: true, fmt: x => (+x).toFixed(1)}) : "") + `</div>`;
+  const mem = [...g.mem].sort((a, b) => (b.ret_1m ?? -9) - (a.ret_1m ?? -9));
+  $("#members").innerHTML = mem.length ? `<h3>${esc(g.name)} 成員（依近 20 日報酬排序，點一下看個股 K 線）</h3><div class="tablewrap" style="max-height:38vh"><table>
+    <thead><tr><th class="l">★</th><th class="l">代號</th><th class="l">名稱</th><th>收盤</th><th>今日%</th><th>20日%</th><th>RS</th><th>站上月線</th><th class="l">今天符合策略</th></tr></thead><tbody>` +
+    mem.map(m => `<tr data-code="${esc(m.code)}"><td class="l"><span class="star ${WATCH[m.code] ? "on" : ""}" data-star="${esc(m.code)}">${WATCH[m.code] ? "★" : "☆"}</span></td>
+      <td class="l">${esc(m.code)}</td><td class="l">${esc(m.name)}</td><td>${cell(m.close)}</td><td>${cell(m.chg, "pct")}</td><td>${cell(m.ret_1m, "pct")}</td>
+      <td>${cell(m.rs, "pct0")}</td><td>${(m.d_ma20 ?? -1) > 0 ? "✓" : ""}</td>
+      <td class="l">${(m._hits || []).map(id => `<span class="tag ${SBYID[id].dir === "down" ? "down" : "up"}">${esc(NAME(id))}</span>`).join("")}</td></tr>`).join("") + "</tbody></table></div>" : "";
+  document.querySelectorAll("#members [data-star]").forEach(el => el.onclick = e => { e.stopPropagation(); toggleWatch(el.dataset.star); showRot(name); });
+  document.querySelectorAll("#members tbody tr").forEach(tr => tr.onclick = () => showMember(tr.dataset.code, g, () => showRot(name)));
+  $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+function exportRotation() {
+  const r = rotVisible(), p = v => v == null ? "" : (v * 100).toFixed(1);
+  const head = ["類股", "類型", "象限", "5天內從", "可能輪動", "轉好跡象", "轉弱跡象", "檔數", "相對強弱", "動能", "站上月線%", "10天前站上月線%", "成交值占比%", "資金比重(5日/20日)", "起漲訊號5日", "前5日", "法人10日(億)"];
+  const lines = r.map(g => [g.name, g.kind, QUAD[g.quad]?.[0] || "", g.from ? QUAD[g.from][0] : "", g.hot ? "★" : "", g.tags_up.join("、"), g.tags_dn.join("、"), g.n, g.x, g.y,
+    p(g.brNow), p(g.br_prev), g.shNow, g.flow == null ? "" : g.flow.toFixed(2), g.up5 ?? "", g.upPrev ?? "", g.inst10 == null ? "" : g.inst10.toFixed(1)]);
+  const csv = "﻿" + [head, ...lines].map(a => a.map(x => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `rotation_${current?.date || "data"}.csv`; a.click();
+}
+let rotResize = 0;
+window.addEventListener("resize", () => { if (!S.rotView || !rotRows.length) return; clearTimeout(rotResize); rotResize = setTimeout(() => drawRRG(rotVisible()), 150); });
 
 // ---- 族群統計: 目前入選股依產業計數，點一下只看該產業 ----
 function renderSectors() {
@@ -960,6 +1225,7 @@ $("#q").oninput = render;
 $("#okOnly").onchange = render;
 $("#csv").onclick = () => {
   if (S.sectorView) return exportSectors();
+  if (S.rotView) return exportRotation();
   const r = visible(), cols = allCols();
   const val = (x, k, f) => k === "star" ? (WATCH[x.code] ? "★" : "") : k === "status" ? (S.statuses[x.status] || x.status) : f === "yi" ? (x[k] / 1e8).toFixed(2) :
     (f === "pct" || f === "pct0") && typeof x[k] === "number" ? (x[k] * 100).toFixed(2) : x[k];
