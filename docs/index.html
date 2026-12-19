@@ -71,6 +71,8 @@ tr.sel{background:var(--watch)}
 @media(max-width:700px){#chart{height:320px}header,main{padding-left:12px;padding-right:12px}}
 .legend{font-size:11.5px;color:var(--muted);margin-top:6px}
 #fund{margin-top:10px}
+#tfBtns .tab{padding:2px 10px;font-size:12px}
+#fund h4{font-size:12.5px;margin:10px 0 0;color:var(--muted);font-weight:600}
 #fund .kv{margin-bottom:4px}
 #fund .tablewrap{max-height:none;margin-top:6px}
 #fund table{font-size:12px}
@@ -187,7 +189,7 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
   <div class="card" id="chartCard">
     <div id="chartHead"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div>
     <div id="chart"></div>
-    <div class="legend"><span id="maLegend"><span style="color:#f0a020">━ MA10</span><span style="color:#7b61ff">━ MA20</span><span style="color:#999">━ MA50</span></span>
+    <div class="legend"><span id="tfBtns"><button class="tab" data-tf="d">日線</button> <button class="tab" data-tf="w">週線</button>　</span><span id="maLegend"></span>
       <span id="lineLegend"></span></div>
     <div class="legend" id="sigLegend"></div>
     <div id="fund"></div>
@@ -793,7 +795,7 @@ function showSector(name) {
   $("#cKv").innerHTML = [["狀態", S.statuses[g.status]], ["20日", cell(g.ret20, "pct0") + "%"], ["60日", cell(g.ret60, "pct0") + "%"],
     ["離月線", cell(g.d_ma20, "pct0") + "%"], ["離季線", cell(g.d_ma60, "pct0") + "%"], ["站上50日線", ((g.breadth50 ?? 0) * 100).toFixed(0) + "%"]]
     .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
-  $("#maLegend").style.display = "none"; $("#sigLegend").innerHTML = ""; $("#fund").innerHTML = "";
+  $("#maLegend").style.display = "none"; $("#tfBtns").style.display = "none"; $("#sigLegend").innerHTML = ""; $("#fund").innerHTML = "";
   $("#lineLegend").innerHTML = '<span style="color:#2563d9">━ 類股指數</span><span style="color:#f0a020">━ 20日線</span><span style="color:#7b61ff">━ 60日線</span>';
   // 圖
   if (chart) { chart.remove(); chart = null; maS = {}; }
@@ -1030,9 +1032,27 @@ function initChart() {
   volS = chart.addHistogramSeries({priceScaleId: "vol", priceFormat: {type: "volume"}});
   chart.priceScale("vol").applyOptions({scaleMargins: {top: .8, bottom: 0}});
   candle.priceScale().applyOptions({scaleMargins: {top: .05, bottom: .25}});
-  for (const [k, c] of [["ma10", "#f0a020"], ["ma20", "#7b61ff"], ["ma50", "#999"]])
-    maS[k] = chart.addLineSeries({color: c, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false});
+  MA_COLORS.forEach((c, k) => maS[k] = chart.addLineSeries({color: c, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false}));
 }
+// 日線 / 週線: 圖檔裡 bars/ma 是近 1 年日線，w 是近 3 年週線 (舊圖檔沒有 w 就只能看日線)
+const MA_COLORS = ["#f0a020", "#7b61ff", "#999"];
+function tf() { return store.get("bo_tf", "d"); }
+function chartView(j) {
+  const wk = tf() === "w" && j.w?.bars?.length;
+  const bars = wk ? j.w.bars : j.bars, ma = wk ? j.w.ma : j.ma;
+  const keys = wk ? ["ma10", "ma30", "ma40"] : ["ma10", "ma20", "ma50"];
+  const times = bars.map(b => b[0]);
+  // 訊號日對到圖上的K棒: 日線就是那天；週線是「那天所在那一週」的K棒 (日期 = 那週最後一個交易日)
+  const at = d => { if (d < times[0]) return null; const k = times.findIndex(t => t >= d); return k < 0 ? null : times[k]; };
+  const sig = (j.sig || []).map(([d, id, st]) => [at(d), id, st, d]).filter(x => x[0]);
+  return {wk, bars, ma, keys, sig, at, label: wk ? ["10週", "30週", "40週"] : ["MA10", "MA20", "MA50"]};
+}
+let lastDraw = null;
+document.addEventListener("click", e => {
+  const b = e.target.closest("#tfBtns [data-tf]"); if (!b) return;
+  store.set("bo_tf", b.dataset.tf);
+  if (lastDraw) drawCandles(...lastDraw);
+});
 async function showChart(code) {
   selected = code; render();
   const i = rows.find(r => r.code === code) || near.find(r => r.code === code);
@@ -1055,28 +1075,39 @@ async function showChart(code) {
 }
 async function drawCandles(i, lines, resp) {
   if (sChart) { sChart.remove(); sChart = null; }
-  $("#maLegend").style.display = "";
+  $("#maLegend").style.display = ""; $("#tfBtns").style.display = "";
   $("#sigLegend").innerHTML = "";
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
   if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); renderFund(i, null); return; }
-  const j = await resp.json();
+  const j = resp._json || (resp._json = await resp.json());     // 切換日/週線時重畫，不用再下載
+  lastDraw = [i, lines, resp];
   renderFund(i, j);
+  const V = chartView(j);
+  document.querySelectorAll("#tfBtns [data-tf]").forEach(b => {
+    b.classList.toggle("on", b.dataset.tf === (V.wk ? "w" : "d"));
+    b.disabled = b.dataset.tf === "w" && !j.w;
+    b.title = b.disabled ? "這份圖還沒有週線資料（重新掃描後會出現）" : "";
+  });
+  $("#maLegend").innerHTML = V.label.map((t, k) => `<span style="color:${MA_COLORS[k]}">━ ${t}</span>`).join("");
   if (!chart) { $("#chart").innerHTML = ""; initChart(); }
-  candle.setData(j.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
-  volS.setData(j.bars.map(([time, o, h, l, c, v]) => ({time, value: v, color: c >= o ? "#e0525255" : "#2e9e5b55"})));
-  for (const k in maS) maS[k].setData(j.ma[k].map(([time, value]) => ({time, value})));
+  candle.setData(V.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close})));
+  volS.setData(V.bars.map(([time, o, h, l, c, v]) => ({time, value: v, color: c >= o ? "#e0525255" : "#2e9e5b55"})));
+  V.keys.forEach((k, n) => maS[n].setData((V.ma[k] || []).map(([time, value]) => ({time, value}))));
   priceLines.forEach(p => candle.removePriceLine(p));
   priceLines = lines.map(([title, price, color]) => candle.createPriceLine({price, color, lineStyle: 2, lineWidth: 1, title}));
   const sigDate = current?.date;
-  const bars = j.bars.map(b => b[0]);
-  const pastSig = !isLatest && sigDate && bars.includes(sigDate);
-  candle.setMarkers(sigMarkers(j, pastSig ? sigDate : null));
+  const bars = V.bars.map(b => b[0]);
+  const sigBar = !isLatest && sigDate ? V.at(sigDate) : null;
+  const pastSig = !!sigBar;
+  candle.setMarkers(sigMarkers(V, pastSig ? sigBar : null));
   if (pastSig) {
-    const k = bars.indexOf(sigDate), c0 = j.bars[k][4], cN = j.bars.at(-1)[4];
-    const after = bars.length - 1 - k;
-    $("#lineLegend").innerHTML += ` <span style="color:#e0a100">▼ 訊號日 ${sigDate}（之後 ${after} 個交易日 <b class="${cN >= c0 ? "pos" : "neg"}">${cN >= c0 ? "+" : ""}${((cN / c0 - 1) * 100).toFixed(1)}%</b>）</span>`;
+    // 報酬用日線算 (訊號日收盤 → 最新收盤)，週線只是把標記畫在那一週
+    const dk = j.bars.findIndex(b => b[0] === sigDate);
+    const c0 = dk >= 0 ? j.bars[dk][4] : V.bars[bars.indexOf(sigBar)][4], cN = j.bars.at(-1)[4];
+    const after = dk >= 0 ? j.bars.length - 1 - dk : null;
+    $("#lineLegend").innerHTML += ` <span style="color:#e0a100">▼ 訊號日 ${sigDate}（之後${after == null ? "" : " " + after + " 個交易日"} <b class="${cN >= c0 ? "pos" : "neg"}">${cN >= c0 ? "+" : ""}${((cN / c0 - 1) * 100).toFixed(1)}%</b>）</span>`;
   }
-  $("#sigLegend").innerHTML = sigLegend(j);
+  $("#sigLegend").innerHTML = sigLegend(j, V);
   chart.timeScale().fitContent();
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
@@ -1085,13 +1116,30 @@ async function drawCandles(i, lines, resp) {
 function renderFund(i, j) {
   const m = i.m || stocks.find(x => x.code === i.code) || {};
   const pc = v => v == null ? "—" : `<b class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${(+v).toFixed(1)}%</b>`;
+  const td = (v, f, x = "") => v == null ? `<td class="sub ${x}">—</td>` : `<td class="${v > 0 ? "pos" : v < 0 ? "neg" : ""} ${x}">${f(v)}</td>`;
+  const pct = v => (v > 0 ? "+" : "") + (+v).toFixed(1) + "%";
+  const ymLbl = ym => /^\d{5}$/.test(ym) ? `${ym.slice(0, 3)}/${ym.slice(3)}` : ym;
   const rm = String(current?.tw_data?.rev_month || "");
   const revLbl = /^\d{5}$/.test(rm) ? `${rm.slice(0, 3)}年${+rm.slice(3)}月` : rm;
   const q = String(m.eps_q || ""), qm = q.match(/^(\d+)Q([1-4])$/);
   const epsLbl = !qm ? q : qm[2] === "1" ? `${qm[1]}年Q1` : qm[2] === "4" ? `${qm[1]}年全年` : `${qm[1]}年前${qm[2]}季累計`;
   const has = k => k in m;
+  const F = j?.fund;
   let h = "";
-  if (has("rev_yoy") || has("eps")) {
+  if (F && (F.rev?.some(r => r[1] != null) || F.eps?.some(e => e[1] != null))) {
+    // 近 6 個月營收 + 近 4 季單季 EPS
+    const R = F.rev || [], E = F.eps || [];
+    const yi = v => { const x = v / 1e5; return x >= 10 ? x.toFixed(1) : x.toFixed(2); };      // 千元 → 億
+    h += `<h4>月營收（億元）${has("rev_cum_yoy") ? "　今年累計年增 " + pc(m.rev_cum_yoy) : ""}</h4><div class="tablewrap"><table>
+      <thead><tr><th class="l"></th>${R.map(r => `<th>${esc(ymLbl(r[0]))}</th>`).join("")}</tr></thead><tbody>
+      <tr><td class="l">營收</td>${R.map(r => r[1] == null ? '<td class="sub">—</td>' : `<td>${yi(r[1])}</td>`).join("")}</tr>
+      <tr><td class="l">年增</td>${R.map(r => td(r[2], pct)).join("")}</tr>
+      <tr><td class="l">月增</td>${R.map(r => td(r[3], pct)).join("")}</tr></tbody></table></div>`;
+    const ok = E.filter(e => e[1] != null), t4 = ok.length === 4 ? ok.reduce((s, e) => s + e[1], 0) : null;
+    h += `<h4 title="財報公布的是年初累計 EPS，單季 = 本季累計 − 上一季累計">EPS（單季，元）</h4><div class="tablewrap"><table>
+      <thead><tr><th class="l"></th>${E.map(e => `<th>${esc(e[0])}</th>`).join("")}<th class="sum">近4季合計</th></tr></thead><tbody>
+      <tr><td class="l">EPS</td>${E.map(e => td(e[1], v => (+v).toFixed(2))).join("")}${td(t4, v => v.toFixed(2), "sum")}</tr></tbody></table></div>`;
+  } else if (has("rev_yoy") || has("eps")) {
     h += `<div class="kv"><span>營收${revLbl ? "（" + esc(revLbl) + "）" : ""} 年增 ${pc(m.rev_yoy)}</span><span>月增 ${pc(m.rev_mom)}</span>` +
       (has("rev_cum_yoy") ? `<span>今年累計年增 ${pc(m.rev_cum_yoy)}</span>` : "") +
       (has("eps") ? `<span title="財報的 EPS 是年初累計：Q3 = 前三季合計">EPS${epsLbl ? "（" + esc(epsLbl) + "）" : ""} <b>${m.eps == null ? "—" : (+m.eps).toFixed(2) + " 元"}</b></span>` : "") +
@@ -1104,11 +1152,11 @@ function renderFund(i, j) {
     rows.push(["合計", tot]);
     const num = (v, x = "") => v == null ? `<td class="sub ${x}">—</td>` : `<td class="${v > 0 ? "pos" : v < 0 ? "neg" : ""} ${x}">${v > 0 ? "+" : ""}${v.toLocaleString()}</td>`;
     const sum = a => { const v = (a || []).filter(x => x != null); return v.length ? v.reduce((s, x) => s + x, 0) : null; };
-    h += `<div class="sub">法人買賣超（張，近 ${t.dates.length} 個交易日，資料到 ${esc(t.dates.at(-1))}）</div><div class="tablewrap"><table>
+    h += `<h4>法人買賣超（張，近 ${t.dates.length} 個交易日，資料到 ${esc(t.dates.at(-1))}）</h4><div class="tablewrap"><table>
       <thead><tr><th class="l"></th>${t.dates.map(d => `<th>${esc(d.slice(5).replace("-", "/"))}</th>`).join("")}<th class="sum">${t.dates.length}日合計</th></tr></thead><tbody>` +
       rows.map(([n, a]) => `<tr><td class="l">${n}</td>${t.dates.map((_, k) => num(a?.[k])).join("")}${num(sum(a), "sum")}</tr>`).join("") +
       `</tbody></table></div>`;
-  } else if (j) h += `<div class="sub">法人買賣超：這份圖還沒有資料（重新掃描後會出現）。</div>`;
+  } else if (j) h += `<h4>法人買賣超</h4><div class="sub">這份圖還沒有資料（重新掃描後會出現）。</div>`;
   $("#fund").innerHTML = h;
 }
 
@@ -1141,22 +1189,25 @@ function sigMarkers(j, pastDate) {
   }
   return ms.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
 }
-function sigLegend(j) {
+function sigLegend(j, V) {
   const mode = sigMode();
   const sel = `<select id="sigMode" title="K 線圖上的歷史訊號標記">${[["all", "標記：全部策略"], ["cur", "標記：只看本策略"], ["off", "標記：關"]]
     .map(([v, t]) => `<option value="${v}"${v === mode ? " selected" : ""}>${t}</option>`).join("")}</select>`;
   if (!j.sig) return sel + ` <span class="sub">（這份圖還沒有回放資料，重新掃描後會出現）</span>`;
-  const list = sigList(j), close = j.bars.at(-1)[4], idx = Object.fromEntries(j.bars.map((b, k) => [b[0], k]));
+  // V = 目前畫的日線或週線: 只列圖上看得到的訊號；漲跌一律用日線收盤算，超出日線範圍 (週線較早的訊號) 用那週收盤
+  const list = sigList(V || j).map(x => [x[3] || x[0], x[1]]), close = j.bars.at(-1)[4], idx = Object.fromEntries(j.bars.map((b, k) => [b[0], k]));
+  const wClose = d => { const t = V?.at(d); const b = t && V.bars.find(x => x[0] === t); return b ? b[4] : null; };
+  const yr = close != null ? j.bars.at(-1)[0].slice(0, 4) : "";
   const grp = [];
   for (const [d, id] of list) {
     const dir = SIG_DIR(id), g = grp.at(-1);
     if (g && g.d === d && g.dir === dir) g.ids.push(id); else grp.push({d, dir, ids: [id]});
   }
   const items = grp.slice(-8).reverse().map(({d, dir, ids}) => {
-    const k = idx[d], c0 = k != null ? j.bars[k][4] : null;
-    const r = c0 && k < j.bars.length - 1 ? close / c0 - 1 : null;
+    const k = idx[d], c0 = k != null ? j.bars[k][4] : wClose(d);
+    const r = c0 && (k == null || k < j.bars.length - 1) ? close / c0 - 1 : null;
     const good = r == null ? "" : (dir === "up" ? r >= 0 : r <= 0) ? "pos" : "neg";
-    return `<span title="${esc(ids.map(NAME).join("、"))}：${d} 收盤 ${c0 ?? "—"} → 最新 ${close}">${d.slice(5)} ${esc(ids.map(id => SIG_SHORT[id] || id).join(" "))}` +
+    return `<span title="${esc(ids.map(NAME).join("、"))}：${d} 收盤 ${c0 ?? "—"}${k == null && c0 ? "（那週收盤）" : ""} → 最新 ${close}">${d.slice(0, 4) === yr ? d.slice(5) : d.slice(2)} ${esc(ids.map(id => SIG_SHORT[id] || id).join(" "))}` +
       (r == null ? (k === j.bars.length - 1 ? " <b>今天</b>" : "") : ` <b class="${good}">${r >= 0 ? "+" : ""}${(r * 100).toFixed(1)}%</b>`) + `</span>`;
   });
   return sel + (items.length ? ` <span class="sub" title="回放用預設參數算；你在網頁上改過的參數不影響這裡">最近 ${items.length} 次訊號／共 ${grp.length} 次（預設參數，至今漲跌）：</span>` + items.join("　") : ` <span class="sub">圖上期間沒有${mode === "cur" ? "本策略的" : ""}訊號</span>`) +
