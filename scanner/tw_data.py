@@ -225,13 +225,39 @@ def streak(vals: list) -> int:
     return n
 
 
+def _get_rows(url: str, tries: int = 3, wait: int = 10) -> list:
+    """抓一份 JSON 陣列；回應不是 JSON 或是空的就隔幾秒重試，失敗時把回應開頭記進 log。"""
+    last = "?"
+    for i in range(1, tries + 1):
+        try:
+            r = requests.get(url, headers=UA, timeout=60)
+            body = r.text
+            try:
+                rows = r.json()
+            except ValueError:
+                rows = None
+            if r.ok and isinstance(rows, list) and rows:
+                if i > 1:
+                    _log(f"第 {i} 次重試成功: {url}")
+                return rows
+            snippet = re.sub(r"\s+", " ", body[:120])
+            last = (f"HTTP {r.status_code}, {r.headers.get('content-type', '?')}, "
+                    f"{len(body)} 字, 開頭: {snippet!r}")
+        except requests.RequestException as e:
+            last = f"{type(e).__name__}: {e}"
+        _log(f"第 {i}/{tries} 次失敗 ({last})")
+        if i < tries:
+            time.sleep(wait * i)
+    raise RuntimeError(last)
+
+
 def monthly_revenue() -> dict:
     out = {}
     ok = []
     for name, url in (("上市", "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"),
                       ("上櫃", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O")):
         try:
-            rows = requests.get(url, headers=UA, timeout=60).json()
+            rows = _get_rows(url)
             keys = list(rows[0].keys())
             kc = next(k for k in keys if "公司代號" in k)
             ky = next(k for k in keys if "去年同月增減" in k)
