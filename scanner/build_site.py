@@ -36,7 +36,8 @@ TZ = ZoneInfo("Asia/Taipei")
 MIN_VALID = int(os.getenv("MIN_VALID", 300))
 FLOOR_PRICE = 5            # 網頁可篩選範圍的最低股價
 FLOOR_TURNOVER = 1e7       # 網頁可篩選範圍的最低 20 日均成交值 (1000 萬)
-INSTI_DAYS = 5              # 抓近幾個交易日的法人買賣超
+INSTI_DAYS = 10             # 抓近幾個交易日的法人買賣超 (K 線圖下方顯示 10 日；策略用的連買天數、5日買超仍只看最近 5 天)
+STRAT_DAYS = 5              # 策略欄位 (trust_streak、trust5_pct…) 只用最近幾天，維持原本的篩選結果
 CHART_DIR = os.getenv("CHART_DIR", os.path.join(ROOT, "chart_out"))   # 全部個股 K 線圖 (推到 charts 分支)
 FULL_DAYS = 20             # 最近幾天的歷史保留全部股票指標 (網頁可改條件)            # 每天最多產生幾檔 K 線圖 (其餘連到 TradingView)   # 有效下載檔數低於此值視為 Yahoo 被擋，不覆蓋結果
 
@@ -55,7 +56,16 @@ SIG_SHORT = {"qm": "卡", "minervini": "M", "wein_up": "W↑", "pocket": "口", 
              "maconv": "糾", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
 
 
-def chart_json(df: pd.DataFrame, sig: list | None = None) -> dict:
+def insti_json(it: dict | None, dates: list) -> dict | None:
+    """近 N 日法人買賣超 (張)，給 K 線圖下方的表格用。"""
+    if not it:
+        return None
+    lots = lambda v: [None if x is None else round(x / 1000) for x in v]  # noqa: E731
+    return {"dates": [d.isoformat() for d in dates], "foreign": lots(it["foreign"]),
+            "trust": lots(it["trust"]), "dealer": lots(it.get("dealer") or [None] * len(dates))}
+
+
+def chart_json(df: pd.DataFrame, sig: list | None = None, insti: dict | None = None) -> dict:
     d = df.copy()
     for n in (10, 20, 50):
         d[f"ma{n}"] = d["Close"].rolling(n).mean()
@@ -68,6 +78,7 @@ def chart_json(df: pd.DataFrame, sig: list | None = None) -> dict:
         "ma": {f"ma{n}": [[t[k], r2(x)] for k, x in enumerate(d[f"ma{n}"]) if pd.notna(x)] for n in (10, 20, 50)},
         # 歷史回放: 圖上範圍內出現過的策略訊號 [日期, 策略, 狀態]
         "sig": [[x[0].strftime("%Y-%m-%d"), x[1], x[2]] for x in (sig or []) if x[0] >= d.index[0]],
+        "insti": insti,       # 近 10 日法人買賣超 (張)；沒抓到是 null
     }
 
 
@@ -184,23 +195,28 @@ def main() -> int:
         dates = [d.date() for d in ref.index[-INSTI_DAYS:]]
         insti = tw_data.institutional(dates)
         rev = tw_data.monthly_revenue()
+        eps = tw_data.eps_latest()
     else:
-        insti, rev = {}, {}
-        tw_data.STATUS.update(institutional="略過", revenue="略過")
+        dates, insti, rev, eps = [], {}, {}, {}
+        tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過")
     for m in stocks:
         it = insti.get(m["code"])
         shares20 = m["turnover20"] / m["close"] if m["close"] else 0      # 20 日均量 (股)
         if it:
-            tr = [x for x in it["trust"] if x is not None]
-            m["trust_streak"] = tw_data.streak(it["trust"])
+            t5, f5 = it["trust"][-STRAT_DAYS:], it["foreign"][-STRAT_DAYS:]
+            tr = [x for x in t5 if x is not None]
+            m["trust_streak"] = tw_data.streak(t5)
             m["trust_lots"] = round((it["trust"][-1] or 0) / 1000)        # 今日投信買賣超 (張)
             m["trust5_pct"] = round(sum(tr) / (shares20 * len(tr)), 4) if tr and shares20 else None
-            m["foreign_streak"] = tw_data.streak(it["foreign"])
+            m["foreign_streak"] = tw_data.streak(f5)
             m["foreign_lots"] = round((it["foreign"][-1] or 0) / 1000)
         else:
             m["trust_streak"] = m["trust_lots"] = m["trust5_pct"] = m["foreign_streak"] = m["foreign_lots"] = None
         rv = rev.get(m["code"], {})
         m["rev_yoy"], m["rev_mom"] = rv.get("rev_yoy"), rv.get("rev_mom")
+        m["rev_cum_yoy"] = rv.get("rev_cum_yoy")                          # 今年累計營收年增 %
+        ep = eps.get(m["code"], {})
+        m["eps"], m["eps_q"] = ep.get("eps"), ep.get("eps_q")            # 最新一季財報 EPS (年初累計) 與期別
     rev_month = next((v["rev_month"] for v in rev.values() if v.get("rev_month")), None)
 
     sector_list = sectors.sector_stats(stocks, data, cfg.get("themes"))
@@ -236,7 +252,7 @@ def main() -> int:
         "market": market_index(data, uni),
         "sectors": sector_list,
         "sector_dates": sectors.sector_dates(data),
-        "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": INSTI_DAYS},
+        "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
         "rows": rows,
@@ -263,7 +279,8 @@ def main() -> int:
             if not any(x[0] == last_ts and x[1] == sid for x in lst):
                 lst.append((last_ts, sid, "CONT"))      # CONT = 延續中的訊號 (前幾天已出現過)
     for code in chart_codes:
-        write_json(os.path.join(CHART_DIR, f"{code}.json"), chart_json(data[code], rp["signals"].get(code)))
+        write_json(os.path.join(CHART_DIR, f"{code}.json"),
+                   chart_json(data[code], rp["signals"].get(code), insti_json(insti.get(code), dates)))
     write_json(os.path.join(CHART_DIR, "_meta.json"), {"date": last_bar.isoformat(), "count": len(chart_codes)})
     print(f"  K線圖 {len(chart_codes)} 檔 → {CHART_DIR}", flush=True)
     if rp["signals"]:   # 完整訊號清單 (3 年) 給之後的成效統計用
