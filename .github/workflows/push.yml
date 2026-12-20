@@ -1,0 +1,65 @@
+name: Push message
+
+# 手動推播一則訊息到 Telegram (給 Claude 整理好的每日建議用)。
+# 訊息只經過這次執行的觸發參數，不寫進 repo；程式直接讀事件檔，不放進 env，所以不會出現在執行紀錄裡。
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "要推播的訊息 (Telegram HTML 格式)"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: push-message
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send to Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.parse, urllib.request
+
+          msg = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))["inputs"]["text"].strip()
+          token = os.getenv("TG_BOT_TOKEN")
+          chats = [c.strip() for c in os.getenv("TG_CHAT_ID", "").replace("\n", ",").split(",") if c.strip()]
+          if not (token and chats and msg):
+              print("::error::缺少 TG_BOT_TOKEN / TG_CHAT_ID 或訊息是空的"); sys.exit(1)
+
+          # Telegram 單則上限 4096 字，超過就依換行切成幾則
+          parts, cur = [], ""
+          for line in msg.split("\n"):
+              if len(cur) + len(line) + 1 > 3900 and cur:
+                  parts.append(cur); cur = ""
+              cur += line + "\n"
+          parts.append(cur)
+
+          def post(chat, text, html=True):
+              data = {"chat_id": chat, "text": text, "disable_web_page_preview": "true"}
+              if html:
+                  data["parse_mode"] = "HTML"
+              req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage",
+                                           data=urllib.parse.urlencode(data).encode())
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      return json.load(r).get("ok", False)
+              except Exception:
+                  return False
+
+          ok = 0
+          for i, chat in enumerate(chats, 1):
+              good = all(post(chat, p) or post(chat, p, html=False) for p in parts)   # HTML 格式錯就改用純文字
+              ok += good
+              if not good:
+                  print(f"  第 {i} 個對象推播失敗")   # 不印 chat id 和內容
+          print(f"推播 {ok}/{len(chats)} 成功，共 {len(parts)} 則")
+          sys.exit(0 if ok else 1)
+          PY
