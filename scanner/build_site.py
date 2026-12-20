@@ -30,6 +30,7 @@ import tw_data  # noqa: E402
 import sectors  # noqa: E402
 import replay  # noqa: E402
 import notify  # noqa: E402
+import picks  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -280,6 +281,14 @@ def main() -> int:
         rotation = {}
         print(f"::warning::類股輪動計算失敗: {e}", flush=True)
 
+    # --- 今日精選: 策略訊號 + 類股輪動 + RS + 籌碼 + 停損風險的綜合分數 (best-effort) ---
+    try:
+        top = picks.daily_picks(stocks, rp.get("today", {}), rotation, {**cfg.get("picks", {}), "vol_mult": p.vol_mult})
+        print(f"  今日精選 {len(top)} 檔: " + "、".join(f"{x['code']}({x['score']})" for x in top), flush=True)
+    except Exception as e:  # noqa: BLE001
+        top = []
+        print(f"::warning::今日精選計算失敗: {e}", flush=True)
+
     day = last_bar.strftime("%Y%m%d")
     payload = {
         "date": last_bar.isoformat(),
@@ -291,6 +300,7 @@ def main() -> int:
         "sectors": sector_list,
         "sector_dates": sectors.sector_dates(data),
         "rotation": rotation,
+        "picks": top,
         "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
@@ -358,7 +368,7 @@ def main() -> int:
     # 手機推播: 今天各策略訊號 + 進場/停損/張數 (Telegram)
     try:
         ncfg = {**cfg.get("notify", {}), "vol_mult": p.vol_mult}
-        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg)
+        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg, top)
         if os.getenv("NOTIFY_PREVIEW"):
             print(msg)
         notify.send(msg)
@@ -369,3 +379,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

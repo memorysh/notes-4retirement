@@ -64,7 +64,25 @@ def _size(entry: float, stop: float, acct: float, risk: float) -> str:
     return f"{sh / 1000:.1f}張" if sh >= 1000 else f"{sh}股"
 
 
-def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg: dict) -> str:
+def picks_section(top: list[dict], acct: float, risk: float) -> list[str]:
+    """今日精選 (scanner/picks.py 的綜合分數前幾名)，放在訊息最前面。"""
+    if not top:
+        return ["", "⭐ <b>今日精選</b>：今天沒有分數夠高的標的"]
+    out = ["", f"⭐ <b>今日精選 {len(top)} 檔</b>"]
+    for i, x in enumerate(top, 1):
+        pct = x.get("stop_pct")
+        size = _size(x["entry"], x["stop"], acct, risk)
+        out.append(f"{i}. <b>{x['code']} {html.escape(x['name'])}</b>｜{x['score']:.1f} 分")
+        out.append(f"   {'進' if x.get('triggered') else '突破'} {_px(x['entry'])}{'' if x.get('triggered') else ' 才進'} "
+                   f"停 {_px(x['stop'])}" + (f"（{pct:+.1f}%）" if pct is not None else "") + (f"・{size}" if size else ""))
+        why = [w.replace("Weinstein起漲", "W起漲").replace("Stockbee爆發", "爆發") for w in x.get("why", [])[:4]]
+        out.append("   " + html.escape("、".join(why)))
+        if x.get("warn"):
+            out.append("   ⚠ " + html.escape("、".join(x["warn"])))
+    return out
+
+
+def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg: dict, top: list[dict] | None = None) -> str:
     acct = float(cfg.get("account", 1_000_000))
     risk = float(cfg.get("risk", 0.005))
     max_up, max_down = int(cfg.get("max_up", 10)), int(cfg.get("max_down", 8))
@@ -86,6 +104,10 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
         chg = mk.get("chg") or 0
         pos = "50MA上" if (mk.get("d_ma50") or 0) >= 0 else "50MA下"
         out.append(f"{html.escape(name)} {mk['close']:,.0f} {'+' if chg >= 0 else ''}{chg * 100:.1f}%｜{pos}")
+
+    if top is not None:
+        out += picks_section(top, acct, risk)
+    n0 = len(out)
 
     def section(title: str, order: list[str], limit: int, up: bool) -> None:
         lst = [(c, [s for s in order if s in hits[c]]) for c in hits]
@@ -114,7 +136,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
 
     section("🔺 起漲", UP, max_up, True)
     section("🔻 起跌", DOWN, max_down, False)
-    if len(out) <= 3:
+    if len(out) == n0:
         out += ["", "今天沒有符合條件的標的。"]
     out += ["", f"<i>預設參數；⚠寬 = 停損離進場太遠（卡馬吉/Minervini >1 ADR，其他 >2 ADR）；張數以 {acct / 1e4:,.0f} 萬、每筆風險 {risk * 100:g}% 計</i>",
             f'<a href="{PAGE_URL}">完整清單與線圖</a>']
@@ -142,3 +164,4 @@ def send(msg: str) -> bool:
             print(f"::warning::Telegram 第 {i} 個對象推播失敗: {str(e).replace(token, '***')}", flush=True)
     print(f"  Telegram 推播 {n_ok}/{len(chats)} 成功", flush=True)
     return n_ok > 0
+
