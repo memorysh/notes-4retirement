@@ -137,6 +137,15 @@ svg.spark{vertical-align:middle}
 .mini{border:1px solid var(--line);border-radius:8px;padding:6px}
 .mini svg{display:block}
 #chart:has(.minis){height:auto}
+.badge.FIRE{background:var(--trig);color:var(--up)}.badge.WEAK{background:rgba(34,145,90,.14);color:var(--down)}
+.badge.WAIT{background:var(--watch);color:var(--accent)}.badge.STALE,.badge.GONE,.badge.ARCH{background:var(--line);color:var(--muted)}
+tr.FIRE td:first-child{box-shadow:inset 3px 0 var(--up)}tr.WEAK td:first-child{box-shadow:inset 3px 0 var(--down)}
+tr.STALE td,tr.GONE td{color:var(--muted)}
+tr.wgh td{background:var(--bg,transparent);font-weight:600;cursor:pointer;text-align:left;border-top:2px solid var(--line);position:sticky;left:0}
+tr.wgh .sub{font-weight:400}
+.wdbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wdbar button{font-size:12px;padding:3px 10px}
+.mini-btn{font-size:11px;padding:1px 7px;border-radius:10px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -508,16 +517,58 @@ STRATS.push({
   checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
   statuses: {LEAD: "領先", WEAK: "轉弱", LAG: "落後", IMPR: "轉強"},
 });
+STRATS.push({
+  id: "watchd", name: "★ 觀察清單 Days", dir: "mix", view: true, wdView: true,
+  desc: "觀察清單依「加入後經過幾個交易日」自動分組，每檔自動標狀態（發動／等待／轉弱／過期）。移出的股票不會刪除，而是依加入月份封存，保留最近幾個月，可以回頭看自己挑股的表現。天數以週一到週五計算，沒有扣國定假日。",
+  params: [["g1", "新加入 ≤", "交易日", 1, 5], ["g2", "追蹤中 ≤", "交易日", 1, 20], ["g3", "長期觀察 ≤", "交易日，超過列入待清理", 1, 60],
+    ["fire", "發動：加入後漲 ≥ %", "或今天符合任一起漲策略", 100, 0.10], ["weak", "轉弱：跌破加入價 ≥ %", "或起跌訊號、跌破 50 日線", 100, 0.08],
+    ["stale", "過期：超過", "交易日還沒發動", 1, 20], ["cap", "清單上限", "檔，超過會提醒", 1, 30], ["keep_m", "封存保留", "個月（依加入月份）", 1, 6]],
+  checks: () => [], status: () => "WAIT", plan: m => planLong(m),
+  cols: [["w_gain", "加入後%", null, "pct"], ["days", "加入天數"], ["w_date", "加入日", null, "l"], ["w_price", "加入價"]],
+  lines: m => {
+    if (!m) return [];
+    const w = WATCH[m.code] || [...ARCH].reverse().find(a => a.code === m.code);
+    return w ? [["加入價", w.price, "#e0a100"], ...(w.arch_price != null && !WATCH[m.code] ? [["封存價", w.arch_price, "#999"]] : [])].filter(l => l[1] != null) : [];
+  },
+  statuses: {FIRE: "發動", WAIT: "等待", WEAK: "轉弱", STALE: "過期", GONE: "無今日資料", ARCH: "封存"},
+});
 const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
 
 // ---- 觀察清單 (localStorage) ----
 let WATCH = {};
 try { WATCH = JSON.parse(store.get("bo_watch", "{}")) || {}; } catch { WATCH = {}; }
+// 封存 (bo_watch_arch): 移出觀察清單的股票不刪除，記下封存日/價/原因，依加入月份保留 keep_m 個月
+let ARCH = [];
+try { ARCH = JSON.parse(store.get("bo_watch_arch", "[]")) || []; } catch { ARCH = []; }
+function saveWatch() { store.set("bo_watch", JSON.stringify(WATCH)); store.set("bo_watch_arch", JSON.stringify(ARCH)); }
+function purgeArch() {
+  const keep = Math.max(1, Math.round(paramsFor(SBYID.watchd).keep_m || 6)), now = new Date();
+  const cut = new Date(now.getFullYear(), now.getMonth() - (keep - 1), 1);
+  const key = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, "0")}`;
+  const n = ARCH.length;
+  ARCH = ARCH.filter(a => !a.date || a.date.slice(0, 7) >= key);
+  if (ARCH.length !== n) saveWatch();
+}
+function archiveWatch(code, reason) {
+  const w = WATCH[code]; if (!w) return;
+  const m = stocks.find(x => x.code === code);
+  ARCH.push({...w, code, id: code + "_" + (w.date || "") + "_" + Date.now().toString(36),
+    arch_date: current?.date || new Date().toISOString().slice(0, 10), arch_price: m?.close ?? null, reason});
+  delete WATCH[code];
+}
+function restoreArch(id) {
+  const k = ARCH.findIndex(a => a.id === id); if (k < 0) return;
+  const a = ARCH[k];
+  if (WATCH[a.code]) return alert(`${a.code} ${a.name || ""} 已經在觀察清單裡`);
+  const {code, id: _, arch_date, arch_price, reason, ...w} = a;
+  WATCH[code] = w; ARCH.splice(k, 1); saveWatch(); compute();
+}
 function toggleWatch(code) {
-  if (WATCH[code]) delete WATCH[code];
-  else { const m = stocks.find(x => x.code === code); WATCH[code] = {date: current?.date || "", price: m?.close ?? null, name: m?.name || ""}; }
-  store.set("bo_watch", JSON.stringify(WATCH));
-  if (S.id === "watch") compute(); else render();
+  if (WATCH[code]) archiveWatch(code, "手動移出");
+  else { const m = stocks.find(x => x.code === code);
+    WATCH[code] = {date: current?.date || "", price: m?.close ?? null, name: m?.name || "", src: S.id, ma50: m?.d_ma50 == null ? null : m.d_ma50 > 0}; }
+  saveWatch();
+  if (S.id === "watch" || S.wdView) compute(); else render();
 }
 
 // ---- 每檔股票符合哪些策略 (共振用；各策略用目前存的條件) ----
@@ -565,7 +616,7 @@ function buildStratBar() {
 }
 function selectStrategy(id) {
   S = SBYID[id]; store.set("bo_strategy", id);
-  filter = "ALL"; sortKey = null; selected = null; selSector = null; selRot = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = "";
+  filter = "ALL"; wdMonth = "ALL"; sortKey = null; selected = null; selSector = null; selRot = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = "";
   buildStratBar(); buildParamInputs(); loadParams(); fillParamInputs(); compute();
 }
 function buildParamInputs() {
@@ -613,6 +664,7 @@ function compute() {
   evalAll();
   if (S.sectorView) { renderMarket(); computeSectors(); return; }
   if (S.rotView) { renderMarket(); computeRotation(); return; }
+  if (S.wdView) { renderMarket(); computeWatchDays(); return; }
   if (S.id !== "qm" && S.id !== "watch" && !("chg" in stocks[0])) {
     $("#funnel").innerHTML = `<span class="warn">這天的資料是舊版</span>，還沒有「${esc(S.name)}」需要的指標；下次掃描（或按「重新掃描」）之後就會有。`;
     render(); return;
@@ -685,6 +737,7 @@ function badge(st) {
   return `<span class="badge ${st}">${esc(label)}</span>`;
 }
 function render() {
+  if (S.wdView) return renderWatchDays();
   if (S.sectorView) return renderSectorTable();
   if (S.rotView) return renderRotation();
   sizeRows();
@@ -1213,6 +1266,7 @@ async function init() {
     $("#date").innerHTML = idx.map((d, i) => `<option value="${d.file}">${d.date}${i === 0 ? "（最新）" : ""}</option>`).join("");
     $("#date").onchange = () => loadDay($("#date").value);
     latestFile = idx[0].file;
+    purgeArch();
     await loadDay(idx[0].file);
   } catch (e) {
     console.error(e);
@@ -1224,6 +1278,7 @@ $("#preset").onclick = () => { store.del(S.id === "qm" ? "bo_params" : "bo_param
 $("#q").oninput = render;
 $("#okOnly").onchange = render;
 $("#csv").onclick = () => {
+  if (S.wdView) return exportWatchDaysCsv();
   if (S.sectorView) return exportSectors();
   if (S.rotView) return exportRotation();
   const r = visible(), cols = allCols();
@@ -1279,6 +1334,186 @@ $("#csvAll").onclick = () => {
   a.download = `全部策略_${current?.date || "data"}.csv`; a.click();
   if (skipped.length) setTimeout(() => alert("已匯出。以下策略這天無法計算，沒有包含：\n" + skipped.join("\n")), 300);
 };
+
+// ======================================================================
+// 觀察清單 Days: 依加入後交易日數分組 + 自動狀態 + 依加入月份封存
+// ======================================================================
+let wdMonth = "ALL";
+const WD_FOLD = (() => { try { return JSON.parse(store.get("bo_wd_fold", "{}")) || {}; } catch { return {}; } })();
+// 交易日數 (週一～週五，不扣國定假日): a 之後到 b 為止
+function tdays(a, b) {
+  if (!a || !b || a >= b) return 0;
+  const d = new Date(a + "T00:00:00Z"), e = new Date(b + "T00:00:00Z");
+  let n = 0;
+  while (d < e) { d.setUTCDate(d.getUTCDate() + 1); const w = d.getUTCDay(); if (w && w < 6) n++; }
+  return n;
+}
+function wdState(w, m, days) {
+  if (!m) return ["GONE", "不在今天的可篩選範圍（成交值或股價太低），沒有今天的資料"];
+  const g = w.price ? m.close / w.price - 1 : 0, pc = v => (v * 100).toFixed(1) + "%";
+  if (w.price && g <= -P.weak) return ["WEAK", `跌破加入價 ${pc(-g)}`];
+  if (hitsDown(m).length) return ["WEAK", "今天出現起跌訊號：" + hitsDown(m).map(NAME).join("、")];
+  if (hitsUp(m).length) return ["FIRE", "今天符合：" + hitsUp(m).map(NAME).join("、")];
+  if (w.price && g >= P.fire) return ["FIRE", `加入後漲 ${pc(g)}`];
+  if (w.ma50 === true && m.d_ma50 < 0) return ["WEAK", "加入時在 50 日線上，現在跌破"];
+  if (days > P.stale) return ["STALE", `加入 ${days} 個交易日還沒發動`];
+  return ["WAIT", "整理中"];
+}
+function wdRow(code, w, m, arch) {
+  const days = tdays(w.date, current?.date);
+  const [st, why] = arch ? ["ARCH", "封存：" + (w.reason || "")] : wdState(w, m, days);
+  const r = m ? makeRow(m, st, []) : {status: st, code, name: w.name || "", industry: "", close: null, chg: null,
+    entry: null, stop: null, risk: null, rs: null, turn: null, vol_x20: null, m: null};
+  Object.assign(r, {w, why, days, w_date: w.date || "", w_price: w.price, src: w.src ? NAME(w.src) : "",
+    w_gain: m && w.price ? m.close / w.price - 1 : null, hits_now: m ? (m._hits || []).map(NAME).join("、") : "",
+    d_ma20: m?.d_ma20 ?? null, d_ma50: m?.d_ma50 ?? null, month: (w.date || "").slice(0, 7)});
+  if (arch) Object.assign(r, {id: w.id, a_date: w.arch_date, a_price: w.arch_price, reason: w.reason || "",
+    a_gain: w.price && w.arch_price ? w.arch_price / w.price - 1 : null});
+  return r;
+}
+function computeWatchDays() {
+  rows = []; near = [];
+  const byCode = Object.fromEntries(stocks.map(m => [m.code, m])), today = current?.date || "";
+  for (const [code, w] of Object.entries(WATCH)) if (!w.date || !today || w.date <= today) rows.push(wdRow(code, w, byCode[code], false));
+  for (const a of ARCH) rows.push(wdRow(a.code, a, byCode[a.code], true));
+  render();
+}
+function wdGroups() {
+  return [["新加入", 0, P.g1], ["追蹤中", P.g1 + 1, P.g2], ["長期觀察", P.g2 + 1, P.g3], ["待清理", P.g3 + 1, Infinity]];
+}
+const WD_PRI = {FIRE: 0, WAIT: 1, WEAK: 2, STALE: 3, GONE: 4};
+function wdStats(list) {
+  const g = list.map(r => r.w_gain).filter(v => v != null);
+  if (!g.length) return "";
+  const avg = g.reduce((a, b) => a + b, 0) / g.length, up = g.filter(v => v > 0).length;
+  return `平均 <span class="${avg > 0 ? "pos" : avg < 0 ? "neg" : ""}">${avg > 0 ? "+" : ""}${(avg * 100).toFixed(1)}%</span>｜${up}/${g.length} 上漲`;
+}
+function wdCleanList(act) { return act.filter(r => r.status === "WEAK" || r.status === "STALE" || r.days > P.g3); }
+function renderWatchDays() {
+  sizeRows();
+  const q = $("#q").value.trim().toLowerCase();
+  const match = x => !q || `${x.code} ${x.name} ${x.industry} ${x.src}`.toLowerCase().includes(q);
+  const act = rows.filter(r => r.status !== "ARCH"), arc = rows.filter(r => r.status === "ARCH");
+  if (filter !== "ARCH") filter = "ALL";
+  $("#tabs").innerHTML = `<button class="tab ${filter === "ALL" ? "on" : ""}" data-f="ALL">觀察中 ${act.length}</button>` +
+    `<button class="tab ${filter === "ARCH" ? "on" : ""}" data-f="ARCH">封存 ${arc.length}</button>`;
+  document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; sortKey = null; render(); });
+  renderNear();
+  const clean = wdCleanList(act);
+  const cnt = s => act.filter(r => r.status === s).length;
+  $("#funnel").innerHTML = `<div class="wdbar">` +
+    (filter === "ALL" ? `<span>觀察中 <b>${act.length}</b> 檔：發動 ${cnt("FIRE")}・等待 ${cnt("WAIT")}・轉弱 ${cnt("WEAK")}・過期 ${cnt("STALE")}` +
+      (cnt("GONE") ? `・無今日資料 ${cnt("GONE")}` : "") + `</span>` +
+      (act.length > P.cap ? ` <span class="warn">超過上限 ${P.cap} 檔，建議清理</span>` : "") +
+      (clean.length ? ` <button id="wdClean">一鍵封存：轉弱 ${cnt("WEAK")}、過期／超過 ${P.g3} 日 ${clean.length - cnt("WEAK")}</button>` : "")
+      : `<span>封存保留最近 ${Math.round(P.keep_m)} 個月（依加入月份），更早的會自動刪除</span>`) +
+    `<span class="grow"></span><button id="wdExport" title="備份或搬到另一台裝置">匯出清單 JSON</button><button id="wdImport">匯入清單 JSON</button></div>`;
+  $("#wdExport").onclick = exportWatchJson;
+  $("#wdImport").onclick = importWatchJson;
+  if ($("#wdClean")) $("#wdClean").onclick = () => {
+    if (!confirm(`把 ${clean.length} 檔移到封存？\n` + clean.map(r => `${r.code} ${r.name}（${S.statuses[r.status]}）`).join("\n"))) return;
+    clean.forEach(r => archiveWatch(r.code, r.days > P.g3 ? `超過 ${P.g3} 日` : S.statuses[r.status]));
+    saveWatch(); compute();
+  };
+  if (filter === "ARCH") return renderArchive(arc.filter(match));
+  $("#sectors").innerHTML = "";
+  const cols = [["star", "★"], ["status", "狀態", "l"], ["code", "代號", "l"], ["name", "名稱", "l"], ["industry", "產業", "l"],
+    ["w_date", "加入日", "l"], ["days", "天數"], ["w_price", "加入價"], ["close", "收盤"], ["chg", "漲跌%", "pct"], ["w_gain", "加入後%", "pct"],
+    ["hits_now", "今天符合", "l"], ["d_ma20", "離20日線%", "pct"], ["d_ma50", "離50日線%", "pct"], ["rs", "RS", "pct0"], ["src", "來源", "l"]];
+  $("#tbl thead").innerHTML = "<tr>" + cols.map(([k, t, f]) =>
+    `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${esc(t)}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; if (k === "star") return; sortAsc = sortKey === k ? !sortAsc : true; sortKey = k; render(); });
+  const sorter = (a, b) => {
+    if (sortKey) { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); }
+    return (WD_PRI[a.status] - WD_PRI[b.status]) || ((b.w_gain ?? -9) - (a.w_gain ?? -9));
+  };
+  const td = (x, k, f) => {
+    let v;
+    if (k === "star") v = `<span class="star on" data-star="${esc(x.code)}" title="移出（封存）">★</span>`;
+    else if (k === "status") v = `<span title="${esc(x.why)}">${badge(x.status)}</span>`;
+    else v = cell(x[k], f === "l" ? null : f);
+    return `<td class="${f === "l" ? "l" : ""}">${v}</td>`;
+  };
+  let html = "";
+  for (const [gname, lo, hi] of wdGroups()) {
+    const list = act.filter(r => r.days >= lo && r.days <= hi && match(r)).sort(sorter);
+    if (!list.length) continue;
+    const fold = WD_FOLD[gname] ?? (gname === "長期觀察" || gname === "待清理");
+    const range = hi === Infinity ? `超過 ${lo - 1} 日` : `${lo}–${hi} 日`;
+    html += `<tr class="wgh" data-g="${esc(gname)}"><td colspan="${cols.length}">${fold ? "▸" : "▾"} ${esc(gname)} <span class="sub">（${range}）</span>　${list.length} 檔　<span class="sub">${wdStats(list)}</span></td></tr>`;
+    if (!fold) html += list.map(x => `<tr class="${x.status} ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">` +
+      cols.map(([k, , f]) => td(x, k, f)).join("") + "</tr>").join("");
+  }
+  $("#tbl tbody").innerHTML = html;
+  $("#empty").style.display = html ? "none" : "block";
+  $("#empty").textContent = act.length ? "沒有符合搜尋的結果" : "觀察清單是空的：在任何策略的表格裡按代號左邊的 ☆ 加入。";
+  document.querySelectorAll("#tbl tr.wgh").forEach(tr => tr.onclick = () => {
+    const g = tr.dataset.g, cur = WD_FOLD[g] ?? (g === "長期觀察" || g === "待清理");
+    WD_FOLD[g] = !cur; store.set("bo_wd_fold", JSON.stringify(WD_FOLD)); render();
+  });
+  document.querySelectorAll("#tbl tbody tr[data-code]").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+  document.querySelectorAll("#tbl [data-star]").forEach(el => el.onclick = e => { e.stopPropagation(); toggleWatch(el.dataset.star); });
+}
+function renderArchive(arc) {
+  const months = [...new Set(arc.map(r => r.month || "未知"))].sort().reverse();
+  if (wdMonth !== "ALL" && !months.includes(wdMonth)) wdMonth = "ALL";
+  $("#sectors").innerHTML = `<span class="sub">加入月份：</span><span class="chip ${wdMonth === "ALL" ? "on" : ""}" data-m="ALL">全部<b>${arc.length}</b></span>` +
+    months.map(mo => `<span class="chip ${wdMonth === mo ? "on" : ""}" data-m="${esc(mo)}">${esc(mo)}<b>${arc.filter(r => (r.month || "未知") === mo).length}</b></span>`).join("");
+  document.querySelectorAll("#sectors .chip").forEach(c => c.onclick = () => { wdMonth = c.dataset.m; render(); });
+  const list = arc.filter(r => wdMonth === "ALL" || (r.month || "未知") === wdMonth);
+  const cols = [["code", "代號", "l"], ["name", "名稱", "l"], ["w_date", "加入日", "l"], ["w_price", "加入價"], ["a_date", "封存日", "l"], ["a_price", "封存價"],
+    ["a_gain", "封存時%", "pct"], ["close", "今天收盤"], ["w_gain", "加入至今%", "pct"], ["reason", "原因", "l"], ["src", "來源", "l"], ["act", ""]];
+  $("#tbl thead").innerHTML = "<tr>" + cols.map(([k, t, f]) =>
+    `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${esc(t)}</th>`).join("") + "</tr>";
+  document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; if (k === "act") return; sortAsc = sortKey === k ? !sortAsc : true; sortKey = k; render(); });
+  const k0 = sortKey || "a_date", asc = sortKey ? sortAsc : false;
+  list.sort((a, b) => { const x = a[k0] ?? -Infinity, y = b[k0] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (asc ? 1 : -1); });
+  const g = list.map(r => r.a_gain).filter(v => v != null), avg = g.length ? g.reduce((a, b) => a + b, 0) / g.length : null;
+  const sum = list.length ? `<tr class="wgh"><td colspan="${cols.length}">${wdMonth === "ALL" ? "全部" : esc(wdMonth)} 加入、已封存 ${list.length} 檔` +
+    (avg == null ? "" : `　<span class="sub">封存時平均 <span class="${avg > 0 ? "pos" : "neg"}">${avg > 0 ? "+" : ""}${(avg * 100).toFixed(1)}%</span>｜${g.filter(v => v > 0).length}/${g.length} 賺錢</span>`) +
+    `　<span class="sub">${wdStats(list).replace("平均", "加入至今平均")}</span></td></tr>` : "";
+  $("#tbl tbody").innerHTML = sum + list.map(x => `<tr class="ARCH ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">` + cols.map(([k, , f]) =>
+    k === "act" ? `<td><button class="mini-btn" data-restore="${esc(x.id)}" title="放回觀察清單（保留原本的加入日和加入價）">還原</button></td>`
+      : `<td class="${f === "l" ? "l" : ""}">${cell(x[k], f === "l" ? null : f)}</td>`).join("") + "</tr>").join("");
+  $("#empty").style.display = list.length ? "none" : "block";
+  $("#empty").textContent = "還沒有封存的股票。觀察清單裡按 ★ 移出，或用「一鍵封存」，就會出現在這裡。";
+  document.querySelectorAll("#tbl tbody tr[data-code]").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
+  document.querySelectorAll("#tbl [data-restore]").forEach(b => b.onclick = e => { e.stopPropagation(); restoreArch(b.dataset.restore); });
+}
+function exportWatchJson() {
+  const data = {v: 2, exported: new Date().toISOString(), watch: WATCH, arch: ARCH};
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: "application/json"}));
+  a.download = `watchlist_${new Date().toISOString().slice(0, 10)}.json`; a.click();
+}
+function importWatchJson() {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = ".json,application/json";
+  inp.onchange = async () => {
+    try {
+      const j = JSON.parse(await inp.files[0].text());
+      const w = j.v === 2 ? j.watch || {} : j, a = j.v === 2 ? j.arch || [] : [];
+      let nw = 0, na = 0;
+      for (const [c, x] of Object.entries(w)) if (!WATCH[c] && x && typeof x === "object") { WATCH[c] = x; nw++; }
+      const ids = new Set(ARCH.map(x => x.id));
+      for (const x of a) if (x?.id && !ids.has(x.id)) { ARCH.push(x); na++; }
+      saveWatch(); purgeArch(); compute();
+      alert(`匯入完成：觀察中新增 ${nw} 檔、封存新增 ${na} 筆（已存在的不重複加入）`);
+    } catch (e) { alert("檔案格式不對，匯入失敗：" + e.message); }
+  };
+  inp.click();
+}
+function exportWatchDaysCsv() {
+  const head = ["清單", "分組", "狀態", "說明", "代號", "名稱", "產業", "加入日", "天數", "加入價", "收盤", "加入後%", "封存日", "封存價", "封存時%", "原因", "來源", "今天符合"];
+  const grp = r => r.status === "ARCH" ? "" : (wdGroups().find(([, lo, hi]) => r.days >= lo && r.days <= hi) || [""])[0];
+  const pc = v => v == null ? "" : (v * 100).toFixed(2);
+  const lines = [head, ...rows.map(r => [r.status === "ARCH" ? "封存" : "觀察中", grp(r), S.statuses[r.status], r.why, r.code, r.name, r.industry, r.w_date, r.days,
+    r.w_price, r.close, pc(r.w_gain), r.a_date || "", r.a_price ?? "", pc(r.a_gain), r.reason || "", r.src, r.hits_now])];
+  const csv = "\ufeff" + lines.map(l => l.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = `觀察清單Days_${current?.date || "data"}.csv`; a.click();
+}
 
 // ======================================================================
 // K 線圖
@@ -1528,3 +1763,5 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 </script>
 </body>
 </html>
+
+successfully downloaded text file (SHA: 17ae98eb71865299c1a3e1cb81d61b92d6282ee4)
