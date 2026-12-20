@@ -109,6 +109,9 @@ tr.DOWN td:first-child{box-shadow:inset 3px 0 var(--down)}
 .badge.MIX{background:var(--watch);color:var(--accent)}
 .badge.STAR{background:#fff4d6;color:#a36a00}
 tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
+.badge.PICK{background:#fff4d6;color:#a36a00}tr.PICK td:first-child{box-shadow:inset 3px 0 #e0a100}
+.lookup{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.lookup a{cursor:pointer;border:1px solid var(--line);border-radius:14px;padding:3px 10px;text-decoration:none}
 .star{cursor:pointer;color:var(--muted);font-size:15px;line-height:1;user-select:none}
 .star.on{color:#e0a100}
 #sectors{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:12px}
@@ -517,6 +520,20 @@ STRATS.push({
   checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
   statuses: {LEAD: "領先", WEAK: "轉弱", LAG: "落後", IMPR: "轉強"},
 });
+// ---- 今日精選: 掃描程式 (scanner/picks.py) 算好的綜合分數前幾名 ----
+let PICKS = {};
+STRATS.push({
+  id: "picks", name: "⭐ 今日精選", dir: "mix", view: true,
+  desc: "掃描程式每天從「符合任一起漲策略」的股票中，依策略權重、共振、類股輪動、RS、法人籌碼、停損距離算綜合分數，取前幾名（同產業最多 2 檔，不看大盤）。和 Telegram 推播最前面的「今日精選」相同；權重在 config.json 的 picks 調整。",
+  params: [],
+  checks: m => [{stage: "不在今日精選", ok: !!PICKS[m.code]}],
+  status: () => "PICK",
+  plan: m => PICKS[m.code] ? [PICKS[m.code].entry, PICKS[m.code].stop] : planLong(m),
+  cols: [["score", "分數", m => PICKS[m.code]?.score], ["how", "方式", m => PICKS[m.code] ? (PICKS[m.code].triggered ? "已觸發" : "突破才進") : "", "l"],
+    ["why", "理由", m => (PICKS[m.code]?.why || []).join("、"), "l"], ["warn", "注意", m => (PICKS[m.code]?.warn || []).join("、"), "l"],
+    ["d_ma20", "離20日線%", m => m.d_ma20, "pct"]],
+  lines: () => [], statuses: {PICK: "精選"},
+});
 STRATS.push({
   id: "watchd", name: "★ 觀察清單 Days", dir: "mix", view: true, wdView: true,
   desc: "觀察清單依「加入後經過幾個交易日」自動分組，每檔自動標狀態（發動／等待／轉弱／過期）。移出的股票不會刪除，而是依加入月份封存，保留最近幾個月，可以回頭看自己挑股的表現。天數以週一到週五計算，沒有扣國定假日。",
@@ -683,10 +700,16 @@ function compute() {
     drop.set(failed[0].stage, (drop.get(failed[0].stage) || 0) + 1);
     if (!S.view && failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
   }
-  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, WATCH: 1};
+  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, PICK: 0, WATCH: 1};
   rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.n_hits || 0) - (a.n_hits || 0)) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
   near.sort((a, b) => a.miss.gap - b.miss.gap); near = near.slice(0, 10);
   renderMarket();
+  if (S.id === "picks") {
+    rows.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    $("#funnel").innerHTML = current?.picks ? `今日精選 ${rows.length} 檔（${esc(current.date)}）。分數低於門檻或停損太寬的不列入；理由和注意事項來自掃描程式。`
+      : `<span class="warn">這天的資料還沒有今日精選</span>（掃描程式加上 picks.py 之後才有）。`;
+    render(); return;
+  }
   if (S.id === "combo") {
     const cnt = {}; stocks.forEach(m => { const n = (m._hits || []).length; if (n) cnt[Math.min(n, 4)] = (cnt[Math.min(n, 4)] || 0) + 1; });
     $("#funnel").innerHTML = `<b>符合策略數分布</b>　` + [1, 2, 3, 4].map(n => `${n === 4 ? "4 個以上" : n + " 個"}：${cnt[n] || 0} 檔`).join("　");
@@ -768,6 +791,7 @@ function render() {
     !has && S.id !== "qm" ? "這天的資料沒有個股指標（只保留最近 20 天），請選較新的日期。" :
     has && S.id !== "qm" && !("chg" in stocks[0]) ? "這天的資料是舊版，等下次掃描後才能用這個策略。" :
     rows.length ? "沒有符合篩選的結果" : "這天沒有符合條件的標的";
+  lookupHint(r.length);
   document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showChart(tr.dataset.code));
   document.querySelectorAll("#tbl [data-star]").forEach(el => el.onclick = e => { e.stopPropagation(); toggleWatch(el.dataset.star); });
   renderSectors();
@@ -1219,6 +1243,7 @@ async function loadDay(file) {
   current = j; selected = null;
   $("#chartCard").style.display = "none";
   CFG = j.params || {};
+  PICKS = Object.fromEntries((j.picks || []).map(x => [x.code, x]));
   stocks = j.stocks && j.stock_cols ? j.stocks.map(a => Object.fromEntries(j.stock_cols.map((c, i) => [c, a[i]]))) : [];
   const dq = j.data_quality, tw = j.tw_data;
   $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔` +
@@ -1554,14 +1579,44 @@ document.addEventListener("click", e => {
   store.set("bo_tf", b.dataset.tf);
   if (lastDraw) drawCandles(...lastDraw);
 });
+// ---- 全市場搜尋: 目前策略找不到時，列出全市場符合的股票，點了直接開圖 ----
+function lookupMatches(q) {
+  q = q.trim().toLowerCase();
+  if (!q) return [];
+  const exact = stocks.filter(m => m.code.toLowerCase() === q || (m.name || "").toLowerCase() === q);
+  const part = stocks.filter(m => !exact.includes(m) && (m.code.toLowerCase().startsWith(q) || (m.name || "").toLowerCase().includes(q)));
+  return [...exact, ...part].slice(0, 8);
+}
+function lookupHint(n) {
+  const q = $("#q").value.trim();
+  if (n || !q || !stocks.length) return;
+  const ms = lookupMatches(q);
+  if (!ms.length) { $("#empty").textContent = `全市場也找不到「${q}」（可能成交值或股價太低，不在掃描範圍）。`; return; }
+  $("#empty").innerHTML = `「${esc(S.name)}」裡沒有「${esc(q)}」，全市場找到：<div class="lookup">` +
+    ms.map(m => { const h = (m._hits || []).map(NAME).join("、");
+      return `<a data-open="${esc(m.code)}" title="${esc(h ? "今天符合：" + h : "今天沒有符合任何策略")}">${esc(m.code)} ${esc(m.name)}${h ? " ✓" : ""}</a>`; }).join("") +
+    `</div><div class="sub" style="margin-top:4px">✓ = 今天符合某個策略（滑過看是哪個）。點了開線圖。</div>`;
+  document.querySelectorAll("#empty [data-open]").forEach(a => a.onclick = () => showChart(a.dataset.open));
+}
+function lookupRow(code) {
+  const m = stocks.find(x => x.code === code);
+  if (!m) return null;
+  const [entry, stop] = planLong(m);
+  const risk = Math.abs(entry - stop) / entry * 100;
+  return {status: "LOOKUP", code, name: m.name, industry: m.industry, close: m.close, chg: m.chg, entry: +(+entry).toFixed(2), stop: +(+stop).toFixed(2),
+    risk: +risk.toFixed(2), lots: "—", rs: m.rs, m,
+    ...Object.fromEntries(S.cols.map(([k, , get]) => { try { return [k, get ? get(m, [{}]) : m[k]]; } catch { return [k, null]; } }))};
+}
 async function showChart(code) {
   selected = code; render();
-  const i = rows.find(r => r.code === code) || near.find(r => r.code === code);
+  const i = rows.find(r => r.code === code) || near.find(r => r.code === code) || lookupRow(code);
   if (!i) return;
   const resp = await fetchChart(code);
   $("#chartCard").style.display = "block";
   $("#cTitle").textContent = `${i.code} ${i.name}　${i.industry || ""}`;
-  const st = i.status === "NEAR" ? `接近（卡在${i.miss.label || i.miss.stage}）` : (S.statuses[i.status] || i.status);
+  const st = i.status === "NEAR" ? `接近（卡在${i.miss.label || i.miss.stage}）` :
+    i.status === "LOOKUP" ? "不在此清單" + ((i.m._hits || []).length ? `（今天符合：${i.m._hits.map(NAME).join("、")}）` : "（今天沒有符合任何策略）") :
+    (S.statuses[i.status] || i.status);
   const kv = [["策略", S.name], ["狀態", st], [i.status === "NEAR" ? "假設進場" : S.dir === "down" ? "參考價" : "進場", i.entry],
     [S.dir === "down" ? "停損(空)" : "停損", `${i.stop}（${cell(i.risk)}%）`], ["張數", i.lots]];
   for (const [k, l, , f] of S.cols.slice(0, 4)) {
