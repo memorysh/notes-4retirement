@@ -2,7 +2,7 @@ name: Daily breakout scan
 
 on:
   schedule:
-    - cron: "30 10 * * 1-5"      # 週一~五 18:30 台北時間 (UTC+8)；GitHub 排程可能延遲數分鐘到半小時
+    - cron: "17 10 * * 1-5"      # 週一~五 18:30 台北時間 (UTC+8)；GitHub 排程可能延遲數分鐘到半小時
   workflow_dispatch:              # Actions 頁面可手動執行
     inputs:
       force:
