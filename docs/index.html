@@ -127,6 +127,9 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
 .kind{font-size:10.5px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 4px;margin-left:4px}
 .tag{display:inline-block;font-size:11px;border-radius:9px;padding:0 6px;margin:1px 2px 1px 0;white-space:nowrap}
 .tag.up{background:var(--trig);color:var(--up)}.tag.down{background:rgba(34,145,90,.14);color:var(--down)}
+.tag.warn{background:#fff4d6;color:#a36a00}.tag.info{background:var(--line);color:var(--ink)}
+.badge.LAG{background:#e8f0ff;color:#2563d9}
+#fund .alerts{margin-bottom:6px}
 .badge.NEUTRAL{background:var(--line);color:var(--muted)}
 #members{margin-top:12px}
 #members h3{font-size:13.5px;margin:0 0 6px}
@@ -549,7 +552,43 @@ STRATS.push({
   },
   statuses: {FIRE: "發動", WAIT: "等待", WEAK: "轉弱", STALE: "過期", GONE: "無今日資料", ARCH: "封存"},
 });
+// ---- 同族群落後股: 掃描程式 (scanner/sectors.py laggards) 算好的清單 ----
+let LAG = {};
+STRATS.push({
+  id: "laggard", name: "🐢 同族群落後股", dir: "mix", view: true,
+  desc: "同一個產業或題材裡，近幾天已經有好幾檔大漲（漲幅達門檻或連續漲停），挑出還沒跟上的：這幾天沒收過漲停、沒有在跌、站在月線附近、營收年增不差、成交值夠。依族群熱度排，同族群裡營收年增高的排前面。門檻在 config.json 的 laggards 調整。",
+  params: [],
+  checks: m => [{stage: "不是落後股", ok: !!LAG[m.code]}],
+  status: () => "LAG", plan: m => planLong(m),
+  cols: [["lag_group", "族群", m => LAG[m.code]?.group, "l"], ["lag_ret", "近幾日%", m => LAG[m.code]?.ret, "pct"],
+    ["lag_med", "領漲中位%", m => LAG[m.code]?.med, "pct"], ["lag_n", "領漲檔數", m => LAG[m.code]?.lead_n],
+    ["rev_yoy_l", "營收年增%", m => m.rev_yoy == null ? null : m.rev_yoy / 100, "pct"],
+    ["trust_days", "投信連買", m => m.trust_days, "signed"], ["foreign_days", "外資連買", m => m.foreign_days, "signed"]],
+  lines: () => [], statuses: {LAG: "落後股"},
+});
 const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
+
+// ---- 個股提示 (規則同 scanner/alerts.py，掃描程式已算好數值) ----
+function alertList(m) {
+  if (!m) return [];
+  const A = {streak_min: 3, gap_max: 0.05, ...(current?.alerts || {})};
+  const md = current?.tw_data?.margin_date?.[m.market];
+  const out = [], lu = m.lu || 0;
+  if (lu >= 2) out.push([`連${lu}漲停`, "warn", "連續收漲停，追價風險高"]);
+  else if (lu === 1) out.push(["漲停", "warn", "今天收漲停"]);
+  if (m.lu_prev && lu < 2) out.push(["昨漲停", "warn", "前一個交易日收漲停"]);
+  if (m.gap != null && m.gap >= A.gap_max) out.push([`跳空+${(m.gap * 100).toFixed(0)}%`, "warn", `今天開盤比昨收高 ${(m.gap * 100).toFixed(1)}%`]);
+  if (m.margin_hot) out.push([`融資+${(m.margin_chg || 0).toLocaleString()}張`, "warn",
+    `融資單日增加 ${(m.margin_chg || 0).toLocaleString()} 張（${((m.margin_pct || 0) * 100).toFixed(1)}%）${md ? "，資料日 " + md : ""}`]);
+  for (const [k, n] of [["trust_days", "投信"], ["foreign_days", "外資"]]) {
+    const v = m[k];
+    if (v != null && Math.abs(v) >= A.streak_min) out.push([`${n}連${Math.abs(v)}${v > 0 ? "買" : "賣"}`, v > 0 ? "up" : "down", `${n}連續 ${Math.abs(v)} 天${v > 0 ? "買超" : "賣超"}`]);
+  }
+  if (m.lag_of) out.push([`落後股`, "info", `${m.lag_of} 族群已有多檔大漲，這檔還沒跟上`]);
+  return out;
+}
+const alertHtml = m => alertList(m).map(([t, c, tip]) => `<span class="tag ${c}" title="${esc(tip)}">${esc(t)}</span>`).join("");
+const alertText = m => alertList(m).map(a => a[0]).join("、");
 
 // ---- 觀察清單 (localStorage) ----
 let WATCH = {};
@@ -672,6 +711,7 @@ function makeRow(m, st, checks) {
   for (const [k, , get] of S.cols) r[k] = get ? get(m, checks) : m[k];
   const others = (m._hits || []).filter(id => id !== S.id);
   r.n_other = others.length; r.other_names = others.map(NAME).join("、");
+  r.alerts = alertText(m);
   return r;
 }
 function compute() {
@@ -700,7 +740,7 @@ function compute() {
     drop.set(failed[0].stage, (drop.get(failed[0].stage) || 0) + 1);
     if (!S.view && failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
   }
-  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, PICK: 0, WATCH: 1};
+  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, PICK: 0, LAG: 0, WATCH: 1};
   rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.n_hits || 0) - (a.n_hits || 0)) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
   near.sort((a, b) => a.miss.gap - b.miss.gap); near = near.slice(0, 10);
   renderMarket();
@@ -708,6 +748,16 @@ function compute() {
     rows.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     $("#funnel").innerHTML = current?.picks ? `今日精選 ${rows.length} 檔（${esc(current.date)}）。分數低於門檻或停損太寬的不列入；理由和注意事項來自掃描程式。`
       : `<span class="warn">這天的資料還沒有今日精選</span>（掃描程式加上 picks.py 之後才有）。`;
+    render(); return;
+  }
+  if (S.id === "laggard") {
+    const L = current?.laggards, G = L?.groups || [];
+    rows.sort((a, b) => (LAG[a.code].gi - LAG[b.code].gi) || (LAG[a.code].i - LAG[b.code].i));
+    const pc = v => (v >= 0 ? "+" : "") + (v * 100).toFixed(0) + "%";
+    $("#funnel").innerHTML = !L ? `<span class="warn">這天的資料還沒有落後股清單</span>（新版掃描程式跑過之後才有）。` :
+      !G.length ? `今天沒有「已有多檔大漲」的族群，所以沒有落後股（近 ${L.days} 日）。` :
+      `<b>近 ${L.days} 日有 ${G.length} 個族群多檔大漲</b>` + G.map(g => `<div class="sub" style="margin-top:3px"><b>${esc(g.name)}</b>${g.kind === "題材" ? '<span class="kind">題材</span>' : ""}　領漲 ${g.lead_n}/${g.n} 檔（中位 ${pc(g.lead_med)}）：` +
+        esc(g.leaders.map(x => `${x[1]} ${pc(x[2])}`).join("、")) + `　→ 落後：${esc(g.lag.map(x => x[1]).join("、"))}</div>`).join("");
     render(); return;
   }
   if (S.id === "combo") {
@@ -737,7 +787,7 @@ function allCols() {
   return [["star", "★", null, "star"], ["status", "狀態", null, "l"], ["code", "代號", null, "l"], ["name", "名稱", null, "l"], ["industry", "產業", null, "l"],
     ["close", "收盤"], ["chg", "漲跌%", null, "pct"], ["entry", lbl[0]], ["stop", lbl[1]],
     ["risk", "停損%"], ["lots", "張數"], ...S.cols.filter(c => c[0] !== "chg").map(([k, l, , f]) => [k, l, null, f]),
-    ...(S.view ? [] : [["n_other", "共振", null, "combo"]]), ["rs", "RS", null, "pct0"], ["turn", "均成交值(億)", null, "yi"]];
+    ...(S.view ? [] : [["n_other", "共振", null, "combo"]]), ["alerts", "提示", null, "alerts"], ["rs", "RS", null, "pct0"], ["turn", "均成交值(億)", null, "yi"]];
 }
 function sizeRows() {
   const acct = +$("#acct").value || 0, risk = (+$("#risk").value || 0) / 100;
@@ -771,7 +821,7 @@ function render() {
     (sts.length > 1 ? sts.map(s => `<button class="tab ${filter === s ? "on" : ""}" data-f="${s}">${esc(S.statuses[s])} ${rows.filter(r => r.status === s).length}</button>`).join("") : "");
   document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; render(); });
   $("#tbl thead").innerHTML = "<tr>" + cols.map(([k, t, , f]) =>
-    `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${esc(t)}</th>`).join("") + "</tr>";
+    `<th data-k="${k}" class="${f === "l" || f === "alerts" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${esc(t)}</th>`).join("") + "</tr>";
   document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; sortAsc = sortKey === k ? !sortAsc : true; sortKey = k; render(); });
   const r = visible();
   $("#tbl tbody").innerHTML = r.map(x => `<tr class="${x.status} ${x.code === selected ? "sel" : ""}" data-code="${esc(x.code)}">` +
@@ -780,10 +830,11 @@ function render() {
       if (k === "star") v = `<span class="star ${WATCH[x.code] ? "on" : ""}" data-star="${esc(x.code)}" title="加入/移出觀察清單">${WATCH[x.code] ? "★" : "☆"}</span>`;
       else if (f === "combo") v = x.n_other ? `<span title="也符合：${esc(x.other_names)}"><b>+${x.n_other}</b></span>` : "";
       else if (k === "status") v = badge(x.status);
+      else if (f === "alerts") v = alertHtml(x.m);
       else if (k === "risk" && x.risk_ok === false) v = `<span class="bad" title="停損距離大於 ADR">${cell(x[k])}</span>`;
       else if (f === "yi") v = cell(x[k] / 1e8);
       else v = cell(x[k], f === "l" ? null : f);
-      return `<td class="${f === "l" ? "l" : ""}">${v}</td>`;
+      return `<td class="${f === "l" || f === "alerts" ? "l" : ""}">${v}</td>`;
     }).join("") + "</tr>").join("");
   const has = stocks.length > 0;
   $("#empty").style.display = r.length ? "none" : "block";
@@ -1244,11 +1295,16 @@ async function loadDay(file) {
   $("#chartCard").style.display = "none";
   CFG = j.params || {};
   PICKS = Object.fromEntries((j.picks || []).map(x => [x.code, x]));
+  LAG = {};
+  (j.laggards?.groups || []).forEach((g, gi) => g.lag.forEach((x, i) => {
+    if (!LAG[x[0]]) LAG[x[0]] = {group: g.name, ret: x[2], med: g.lead_med, lead_n: g.lead_n, gi, i};
+  }));
   stocks = j.stocks && j.stock_cols ? j.stocks.map(a => Object.fromEntries(j.stock_cols.map((c, i) => [c, a[i]]))) : [];
   const dq = j.data_quality, tw = j.tw_data;
   $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔` +
     (dq && (dq.fixed_bars || dq.dropped_bars) ? `・修正壞K棒 ${dq.fixed_bars + dq.dropped_bars} 根` : "") +
-    (tw ? `・法人 ${tw.institutional}・營收 ${tw.revenue}${tw.rev_month ? "（" + tw.rev_month + "）" : ""}` : "");
+    (tw ? `・法人 ${tw.institutional}・營收 ${tw.revenue}${tw.rev_month ? "（" + tw.rev_month + "）" : ""}` : "") +
+    (tw?.margin ? `・融資 ${tw.margin}` : "");
   buildParamInputs(); loadParams(); fillParamInputs();
   if (!stocks.length && S.id === "qm") {                    // 舊格式: 只有卡馬吉預設條件的結果
     rows = (j.rows || []).map(r => ({...r, chg: null, risk: r["risk_%"], rs: (r.RS_pct ?? 0) / 100, turn: (r["turnover20_億"] ?? 0) * 1e8,
@@ -1668,6 +1724,24 @@ async function drawCandles(i, lines, resp) {
   $("#chartCard").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 
+// ---- K 線圖下方: 籌碼與追價提示 ----
+function alertBlock(m) {
+  if (!m || !("lu" in m || "trust_days" in m)) return "";
+  const A = {gap_max: 0.05, ...(current?.alerts || {})};
+  const md = current?.tw_data?.margin_date?.[m.market];
+  const days = (v, n) => v == null ? `${n} —` : v > 0 ? `${n}連買 <b class="pos">${v}</b> 天` : v < 0 ? `${n}連賣 <b class="neg">${-v}</b> 天` : `${n} 最近一天沒買賣`;
+  const it = [days(m.trust_days, "投信"), days(m.foreign_days, "外資")];
+  if (m.margin_chg != null) it.push(`融資 <b class="${m.margin_chg > 0 ? "pos" : m.margin_chg < 0 ? "neg" : ""}">${m.margin_chg > 0 ? "+" : ""}${m.margin_chg.toLocaleString()}</b> 張` +
+    (m.margin_pct != null ? `（${(m.margin_pct * 100).toFixed(1)}%）` : "") + (md ? `<span class="sub"> ${esc(md.slice(5).replace("-", "/"))}</span>` : "") + (m.margin_hot ? ' <span class="tag warn">暴增</span>' : ""));
+  else it.push('融資 <span class="sub">沒有資料</span>');
+  if (m.gap != null) it.push(`開盤跳空 <b class="${m.gap >= A.gap_max ? "neg" : ""}">${(m.gap >= 0 ? "+" : "") + (m.gap * 100).toFixed(1)}%</b>`);
+  if (m.lu) it.push(`<span class="tag warn">${m.lu >= 2 ? "連 " + m.lu + " 根漲停" : "今天漲停"}</span>`);
+  else if (m.lu_prev) it.push('<span class="tag warn">昨天漲停</span>');
+  if (m.nochase && (m.lu || m.lu_prev || (m.gap ?? 0) >= A.gap_max)) it.push(`明天開盤 &gt; <b>${cell(m.nochase)}</b> 不追`);
+  if (m.lag_of) it.push(`<span class="tag info">落後股</span> ${esc(m.lag_of)} 族群已多檔大漲`);
+  return `<div class="kv alerts">${it.map(x => `<span>${x}</span>`).join("")}</div>`;
+}
+
 // ---- K 線圖下方: 月營收、EPS、近 10 日法人買賣超 ----
 function renderFund(i, j) {
   const m = i.m || stocks.find(x => x.code === i.code) || {};
@@ -1681,7 +1755,7 @@ function renderFund(i, j) {
   const epsLbl = !qm ? q : qm[2] === "1" ? `${qm[1]}年Q1` : qm[2] === "4" ? `${qm[1]}年全年` : `${qm[1]}年前${qm[2]}季累計`;
   const has = k => k in m;
   const F = j?.fund;
-  let h = "";
+  let h = alertBlock(m);
   if (F && (F.rev?.some(r => r[1] != null) || F.eps?.some(e => e[1] != null))) {
     // 近 6 個月營收 + 近 4 季單季 EPS
     const R = F.rev || [], E = F.eps || [];
