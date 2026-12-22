@@ -3,6 +3,7 @@
 需要 GitHub Secrets: TG_BOT_TOKEN、TG_CHAT_ID (沒設定就不發)。
 今天的訊號來自 replay 的 today (預設參數，和網頁預設參數算的結果一致)；籌碼面策略不在內。
 停損規則和網頁完全相同。
+每檔下面多一行提示 (連漲停/跳空/融資暴增/法人連買/落後股，規則在 alerts.py)，最後附同族群落後股。
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import math
 import os
 
 import requests
+
+import alerts
 
 _own, _, _repo = os.getenv("GITHUB_REPOSITORY", "memorysh/tw-breakout").partition("/")
 PAGE_URL = f"https://{_own.lower()}.github.io/{_repo}/"     # repo 改名後網址自動跟著變
@@ -64,7 +67,32 @@ def _size(entry: float, stop: float, acct: float, risk: float) -> str:
     return f"{sh / 1000:.1f}張" if sh >= 1000 else f"{sh}股"
 
 
-def picks_section(top: list[dict], acct: float, risk: float) -> list[str]:
+def _hint(m: dict | None, a: dict, mdates: dict, up: bool = True) -> str:
+    """個股提示一行；沒有提示回傳空字串。"""
+    if not m:
+        return ""
+    t = alerts.tags(m, a, (mdates or {}).get(m.get("market")))
+    if up and t and alerts.nochase_text(m) and (m.get("lu") or (m.get("gap") or 0) >= a["gap_max"]):
+        t.append(alerts.nochase_text(m))       # 已經漲停或跳空過大的，提醒明天開太高就不追
+    return ("   💡 " + html.escape("・".join(t))) if t else ""
+
+
+def laggard_section(lag: dict | None, limit_groups: int = 3, limit_names: int = 3) -> list[str]:
+    """同族群落後股：族群裡已有好幾檔大漲，挑還沒跟上的。"""
+    groups = (lag or {}).get("groups") or []
+    if not groups:
+        return []
+    k = (lag or {}).get("days", 3)
+    out = ["", f"🐢 <b>同族群落後股</b>（近 {k} 日）"]
+    for g in groups[:limit_groups]:
+        names = "、".join(f"{c} {html.escape(n)} {r * 100:+.0f}%" for c, n, r, *_ in g["lag"][:limit_names])
+        out.append(f"• <b>{html.escape(g['name'])}</b> {g['lead_n']} 檔領漲（中位 +{g['lead_med'] * 100:.0f}%）")
+        out.append(f"   {names}")
+    return out
+
+
+def picks_section(top: list[dict], acct: float, risk: float, by: dict | None = None,
+                  a: dict | None = None, mdates: dict | None = None) -> list[str]:
     """今日精選 (scanner/picks.py 的綜合分數前幾名)，放在訊息最前面。"""
     if not top:
         return ["", "⭐ <b>今日精選</b>：今天沒有分數夠高的標的"]
@@ -79,15 +107,21 @@ def picks_section(top: list[dict], acct: float, risk: float) -> list[str]:
         out.append("   " + html.escape("、".join(why)))
         if x.get("warn"):
             out.append("   ⚠ " + html.escape("、".join(x["warn"])))
+        h = _hint((by or {}).get(x["code"]), a, mdates) if a else ""
+        if h:
+            out.append(h)
     return out
 
 
-def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg: dict, top: list[dict] | None = None) -> str:
+def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg: dict, top: list[dict] | None = None,
+                  laggards: dict | None = None) -> str:
     acct = float(cfg.get("account", 1_000_000))
     risk = float(cfg.get("risk", 0.005))
     max_up, max_down = int(cfg.get("max_up", 10)), int(cfg.get("max_down", 8))
     vol_mult = float(cfg.get("vol_mult", 1.5))
     by = {m["code"]: m for m in stocks}
+    a = alerts.cfg_of({"alerts": cfg.get("alerts") or {}})
+    mdates = cfg.get("margin_date") or {}
 
     hits: dict[str, list[str]] = {}
     for sid, codes in today.items():
@@ -106,7 +140,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
         out.append(f"{html.escape(name)} {mk['close']:,.0f} {'+' if chg >= 0 else ''}{chg * 100:.1f}%｜{pos}")
 
     if top is not None:
-        out += picks_section(top, acct, risk)
+        out += picks_section(top, acct, risk, by, a, mdates)
     n0 = len(out)
 
     def section(title: str, order: list[str], limit: int, up: bool) -> None:
@@ -133,15 +167,33 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
             size = _size(entry, stop, acct, risk)
             out.append(f"   {verb} {_px(entry)}{'' if trig or not up else ' 才進'} 停 {_px(stop)}（{pct:+.1f}%{warn}）"
                        + (f"・{size}" if size else ""))
+            h = _hint(m, a, mdates, up)
+            if h:
+                out.append(h)
 
     section("🔺 起漲", UP, max_up, True)
     section("🔻 起跌", DOWN, max_down, False)
     if len(out) == n0:
         out += ["", "今天沒有符合條件的標的。"]
-    out += ["", f"<i>預設參數；⚠寬 = 停損離進場太遠（卡馬吉/Minervini >1 ADR，其他 >2 ADR）；張數以 {acct / 1e4:,.0f} 萬、每筆風險 {risk * 100:g}% 計</i>",
+    lag_lines = laggard_section(laggards)
+    n_lag = len(out)
+    out += lag_lines
+    out += ["", f"<i>💡 提示：連N漲停/跳空 = 追價風險，「開&gt;X不追」= 明天開盤高於 X 就不追；融資暴增括號是融資資料日期</i>",
+            f"<i>預設參數；⚠寬 = 停損離進場太遠（卡馬吉/Minervini >1 ADR，其他 >2 ADR）；張數以 {acct / 1e4:,.0f} 萬、每筆風險 {risk * 100:g}% 計</i>",
             f'<a href="{PAGE_URL}">完整清單與線圖</a>']
     msg = "\n".join(out)
-    return msg if len(msg) < 4000 else msg[:3990] + "\n…"
+    if len(msg) >= 4000 and lag_lines:          # 太長先縮短落後股，再不夠才截斷
+        short = laggard_section(laggards, 2, 2)
+        out[n_lag:n_lag + len(lag_lines)] = short
+        msg = "\n".join(out)
+    if len(msg) >= 4000:                        # 截在中間會弄壞 HTML 標籤，所以從個股清單尾端拿掉整行，保留落後股和結尾
+        cut = n_lag if lag_lines else len(out) - 4
+        tail = out[cut:]
+        body = out[:cut]
+        while body and len("\n".join(body + ["…"] + tail)) >= 4000:
+            body.pop()
+        msg = "\n".join(body + ["…"] + tail)
+    return msg
 
 
 def send(msg: str) -> bool:

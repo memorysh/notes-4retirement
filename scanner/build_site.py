@@ -31,6 +31,7 @@ import sectors  # noqa: E402
 import replay  # noqa: E402
 import notify  # noqa: E402
 import picks  # noqa: E402
+import alerts  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -217,6 +218,12 @@ def main() -> int:
         ref = max(data.values(), key=len)
         dates = [d.date() for d in ref.index[-INSTI_DAYS:]]
         insti = tw_data.institutional(dates)
+        try:
+            margin, margin_date = tw_data.margin(dates)
+        except Exception as e:  # noqa: BLE001
+            margin, margin_date = {}, {}
+            tw_data.STATUS["margin"] = f"失敗: {str(e)[:100]}"
+            print(f"::warning::融資餘額失敗: {e}", flush=True)
         rev = tw_data.monthly_revenue()
         eps = tw_data.eps_latest()
         try:
@@ -228,7 +235,9 @@ def main() -> int:
             print(f"::warning::歷史營收/EPS 失敗: {e}", flush=True)
     else:
         dates, insti, rev, eps, fund = [], {}, {}, {}, {}
-        tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過", fund="略過")
+        margin, margin_date = {}, {}
+        tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過", fund="略過", margin="略過")
+    acfg = alerts.cfg_of(cfg)
     for m in stocks:
         it = insti.get(m["code"])
         shares20 = m["turnover20"] / m["close"] if m["close"] else 0      # 20 日均量 (股)
@@ -240,8 +249,18 @@ def main() -> int:
             m["trust5_pct"] = round(sum(tr) / (shares20 * len(tr)), 4) if tr and shares20 else None
             m["foreign_streak"] = tw_data.streak(f5)
             m["foreign_lots"] = round((it["foreign"][-1] or 0) / 1000)
+            m["trust_days"] = tw_data.streak(it["trust"])              # 連買(+)/連賣(-)天數，看近 INSTI_DAYS 天
+            m["foreign_days"] = tw_data.streak(it["foreign"])
         else:
             m["trust_streak"] = m["trust_lots"] = m["trust5_pct"] = m["foreign_streak"] = m["foreign_lots"] = None
+            m["trust_days"] = m["foreign_days"] = None
+        # 融資單日暴增、跳空/漲停追價警示 (scanner/alerts.py)
+        m.update(alerts.margin_flags(margin.get(m["code"]), m["close"], m["turnover20"], acfg))
+        try:
+            m.update(alerts.price_flags(data[m["code"]], acfg["gap_max"]))
+        except Exception:  # noqa: BLE001  個股資料異常時不影響整體掃描
+            m.update(gap=None, lu=0, lu_prev=False, nochase=None)
+        m["lag_of"] = None
         rv = rev.get(m["code"], {})
         m["rev_yoy"], m["rev_mom"] = rv.get("rev_yoy"), rv.get("rev_mom")
         m["rev_cum_yoy"] = rv.get("rev_cum_yoy")                          # 今年累計營收年增 %
@@ -251,6 +270,14 @@ def main() -> int:
 
     sector_list = sectors.sector_stats(stocks, data, cfg.get("themes"))
     print(f"  類股/族群 {len(sector_list)} 個", flush=True)
+    # 同族群落後股: 族群裡好幾檔大漲、這幾檔還沒跟上 (best-effort)
+    try:
+        laggards = sectors.laggards(stocks, data, cfg.get("themes"), cfg.get("laggards"))
+        print(f"  落後股 {sum(len(g['lag']) for g in laggards['groups'])} 檔，"
+              f"熱門族群: {'、'.join(g['name'] for g in laggards['groups']) or '無'}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        laggards = {}
+        print(f"::warning::落後股計算失敗: {e}", flush=True)
 
     cols = list(stocks[0].keys()) if stocks else []
     print(f"  網頁可篩選股票 {len(stocks)} 檔", flush=True)
@@ -301,7 +328,10 @@ def main() -> int:
         "sector_dates": sectors.sector_dates(data),
         "rotation": rotation,
         "picks": top,
-        "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS},
+        "laggards": laggards,
+        "alerts": acfg,
+        "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS,
+                    "margin_date": margin_date},
         "data_quality": dict(bs.DATA_QUALITY),
         "depth_samples": diag.get("_depth_samples", []),
         "rows": rows,
@@ -350,7 +380,7 @@ def main() -> int:
         with open(fp, encoding="utf-8") as fh:
             j = json.load(fh)
         if "stocks" in j:
-            j.pop("stocks"); j.pop("stock_cols", None); j.pop("rotation", None)
+            j.pop("stocks"); j.pop("stock_cols", None); j.pop("rotation", None); j.pop("laggards", None)
             for g in j.get("sectors", []):
                 g.pop("series", None)
             write_json(fp, j)
@@ -367,8 +397,8 @@ def main() -> int:
     print(f"完成 {last_bar}: 突破 {t} 檔、觀察 {len(rows) - t} 檔", flush=True)
     # 手機推播: 今天各策略訊號 + 進場/停損/張數 (Telegram)
     try:
-        ncfg = {**cfg.get("notify", {}), "vol_mult": p.vol_mult}
-        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg, top)
+        ncfg = {**cfg.get("notify", {}), "vol_mult": p.vol_mult, "alerts": acfg, "margin_date": margin_date}
+        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg, top, laggards)
         if os.getenv("NOTIFY_PREVIEW"):
             print(msg)
         notify.send(msg)

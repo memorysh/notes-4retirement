@@ -189,3 +189,78 @@ def rotation_stats(stocks: list[dict], data: dict[str, pd.DataFrame], themes: di
         "rs_fast": RS_FAST, "rs_slow": RS_SLOW, "mom_lag": MOM_LAG,
         "groups": out,
     }
+
+
+# ======================================================================
+# 同族群落後股 (網頁「同族群落後股」、Telegram 推播)
+# 族群 (產業別或 config.json 題材) 裡近 LAG_DAYS 天有好幾檔大漲 (領漲股)，代表資金在輪動這個族群；
+# 同族群裡還沒跟上 (這幾天沒收過漲停)、但沒在跌、站在月線附近、營收年增不差的股票列為落後股。
+# 開盤就鎖漲停的領漲股通常買不到，落後股常常隔一兩天才發動。門檻可在 config.json 加 "laggards": {...} 覆蓋。
+# ======================================================================
+LAG_DEFAULTS = {
+    "days": 3,              # 看近幾個交易日的漲幅
+    "lead_ret": 0.15,       # 領漲股: 近 days 天漲 ≥ 15%，或連 2 根漲停
+    "lead_min": 2,          # 族群至少幾檔領漲股
+    "lead_share": 0.08,     # 且領漲股至少占族群 8% (大產業裡兩三檔大漲不算輪動)
+    "lag_ratio": 0.5,       # 落後股: 漲幅 ≤ 領漲股中位數的一半
+    "lag_floor": -0.03,     # 且沒有跌超過 3%
+    "max_below_ma20": 0.05, # 且沒有跌破月線超過 5%
+    "min_yoy": 0,           # 且最新月營收年增 ≥ 0% (沒有營收資料的照列，標成 —)
+    "min_turnover": 3e7,    # 20 日均成交值至少 3000 萬
+    "max_per_group": 6,     # 每個族群最多列幾檔
+}
+SKIP_GROUPS = {"其他"}
+
+
+def laggards(stocks: list[dict], data: dict[str, pd.DataFrame], themes: dict | None = None, cfg: dict | None = None) -> dict:
+    c = {**LAG_DEFAULTS, **(cfg or {})}
+    k = int(c["days"])
+    by = {m["code"]: m for m in stocks}
+    from alerts import _is_lu    # 漲停判斷和提示欄一致
+    ret, lu_k = {}, set()
+    for code in by:
+        d = data[code]
+        cl = d["Close"]
+        if len(cl) > k and cl.iloc[-1 - k] > 0:
+            ret[code] = float(cl.iloc[-1] / cl.iloc[-1 - k] - 1)
+            if any(_is_lu(float(cl.iloc[i - 1]), float(cl.iloc[i]), float(d["High"].iloc[i])) for i in range(len(cl) - k, len(cl))):
+                lu_k.add(code)                       # 這幾天收過漲停的已經不算落後
+    out = []
+    for name, (kind, codes) in _groups(stocks, themes).items():
+        codes = [x for x in codes if x in ret]
+        if name in SKIP_GROUPS or len(codes) < MIN_MEMBERS:
+            continue
+        lead = [x for x in codes if ret[x] >= c["lead_ret"] or (by[x].get("lu") or 0) >= 2]
+        if len(lead) < max(c["lead_min"], c["lead_share"] * len(codes)):
+            continue
+        med = float(np.median([ret[x] for x in lead]))
+        lag = []
+        for x in codes:
+            m = by[x]
+            if x in lead or x in lu_k:
+                continue
+            yoy = m.get("rev_yoy")
+            if not (c["lag_floor"] <= ret[x] <= med * c["lag_ratio"]):
+                continue
+            if (m.get("d_ma20") is None or m["d_ma20"] < -c["max_below_ma20"]
+                    or (m.get("turnover20") or 0) < c["min_turnover"]
+                    or (yoy is not None and yoy < c["min_yoy"])):
+                continue
+            lag.append(x)
+        if not lag:
+            continue
+        # 排序: 營收年增高的優先，再看 RS
+        lag.sort(key=lambda x: (-(by[x].get("rev_yoy") if by[x].get("rev_yoy") is not None else -999), -(by[x].get("rs") or 0)))
+        lag = lag[:int(c["max_per_group"])]
+        lead.sort(key=lambda x: -ret[x])
+        out.append({
+            "name": name, "kind": kind, "n": len(codes), "lead_n": len(lead), "lead_med": _r(med),
+            "leaders": [[x, by[x].get("name", ""), _r(ret[x])] for x in lead[:8]],
+            "lag": [[x, by[x].get("name", ""), _r(ret[x]), by[x].get("rev_yoy")] for x in lag],
+        })
+    out.sort(key=lambda g: (-g["lead_n"] / g["n"], -g["lead_med"]))
+    for g in out:                                   # 個股標記用第一個 (最熱的) 族群
+        for x, *_ in g["lag"]:
+            if not by[x].get("lag_of"):
+                by[x]["lag_of"] = g["name"]
+    return {"days": k, "params": c, "groups": out}

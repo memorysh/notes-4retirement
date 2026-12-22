@@ -4,6 +4,7 @@
   institutional(dates) → {code: {"trust": [近N日投信買賣超(股)...], "foreign": [...], "dealer": [...]}}
   monthly_revenue()    → {code: {"rev_yoy": %, "rev_mom": %, "rev_cum_yoy": %, "rev_month": "11510"}}
   eps_latest()         → {code: {"eps": 元, "eps_q": "115Q3"}}  最新一季財報的基本每股盈餘 (年初累計)
+  margin(dates)        → {code: (融資前日餘額, 融資今日餘額)} 張，和 {"TW": 資料日, "TWO": 資料日}
   update_fundamentals(...) → 近 6 個月營收、近 4 季單季 EPS (存在 docs/data/fundamentals.json 往後累積，
                          缺的月份/季別從公開資訊觀測站補抓)
 
@@ -14,6 +15,9 @@
   上櫃 月營收     TPEx OpenAPI       https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O
   上市 EPS        TWSE OpenAPI       https://openapi.twse.com.tw/v1/opendata/t187ap14_L  (各產業EPS統計資訊)
   上櫃 EPS        TPEx OpenAPI       https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O
+  上市 融資餘額   TWSE MI_MARGN      https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN  (約 21:30 公布)
+  上櫃 融資餘額   TPEx 融資融券餘額  https://www.tpex.org.tw/www/zh-tw/margin/balance
+                  備援 TPEx OpenAPI  https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance
   歷史月營收      公開資訊觀測站     /nas/t21/{sii|otc}/t21sc03_{民國年}_{月}_0.html  (全市場彙總表)
   歷史財報 EPS    公開資訊觀測站     /mops/web/ajax_t163sb04  (綜合損益表彙總表，EPS 為年初累計)
 欄位一律用名稱關鍵字找，避免交易所改欄位順序就壞掉。
@@ -28,7 +32,7 @@ import time
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (tw-breakout scanner; +https://github.com)"}
-STATUS: dict = {"institutional": "未執行", "revenue": "未執行", "eps": "未執行", "fund": "未執行"}
+STATUS: dict = {"institutional": "未執行", "revenue": "未執行", "eps": "未執行", "fund": "未執行", "margin": "未執行"}
 
 
 def _log(msg: str) -> None:
@@ -243,6 +247,176 @@ def streak(vals: list) -> int:
         else:
             break
     return n
+
+
+# ======================================================================
+# 融資餘額 (融資單日暴增警示用)
+# 證交所約 21:30 才公布當天的融資融券，18:30 掃描時通常只拿得到前一個交易日，
+# 所以從最新一天往回試 3 天，用拿得到的最新一天，資料日另外記下來 (網頁和推播會標出日期)。
+# 欄名兩家交易所都有重複 (融資、融券都叫「買進/賣出/前日餘額…」)，所以不靠欄名，
+# 用恆等式「今日餘額 = 前日餘額 + 買進 − 賣出 − 現金償還」找出融資那 5 欄:
+#   證交所 MI_MARGN: 代號, 名稱, 買進, 賣出, 現金償還, 前日餘額, 今日餘額, 限額, (融券…)
+#   櫃買中心:        代號, 名稱, 前資餘額, 資買, 資賣, 現償, 資餘額, …
+# 兩種排列都試，逐列驗算，九成五以上的列對得起來才採用；單位兩家都是「張」。
+# ======================================================================
+TWSE_MARGIN = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
+TPEX_MARGIN = "https://www.tpex.org.tw/www/zh-tw/margin/balance"
+TPEX_MARGIN_OPENAPI = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"
+_MARGIN_LAYOUTS = {"買賣償前今": (3, 4, 0, 1, 2), "前買賣償今": (0, 4, 1, 2, 3)}   # (前日, 今日, 買進, 賣出, 償還) 的相對位置
+
+
+def _code_first(r: dict) -> list:
+    """OpenAPI 物件列: 把「代號」欄移到第一欄 (有些欄位順序是日期在前)。"""
+    vals = list(r.values())
+    k = next((i for i, (key, v) in enumerate(r.items())
+              if ("code" in key.lower() or "代號" in key) and re.fullmatch(r"[1-9]\d{3}", str(v).strip())), None)
+    return vals if k is None else [vals[k]] + vals[:k] + vals[k + 1:]
+
+
+def _code_rows(j) -> list[list]:
+    """在交易所回應裡找「代號在第一欄」最多列的那張表 (TWSE tables[*].data、TPEx tables、OpenAPI 物件陣列都可)。"""
+    cands = []
+
+    def walk(x):
+        if isinstance(x, list) and x:
+            if all(isinstance(r, list) for r in x[:5]):
+                cands.append(x)
+            elif all(isinstance(r, dict) for r in x[:5]):
+                cands.append([_code_first(r) for r in x])
+                for y in x:          # TWSE/TPEx 的 tables 也是物件陣列，表格在 data 裡面
+                    walk(y)
+            else:
+                for y in x:
+                    walk(y)
+        elif isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+    walk(j)
+    best = []
+    for t in cands:
+        rows = [r for r in t if r and re.fullmatch(r"[1-9]\d{3}", str(r[0]).strip())]
+        if len(rows) > len(best):
+            best = rows
+    return best
+
+
+def _parse_margin(rows: list[list]) -> dict:
+    """回傳 {代號: (前日餘額, 今日餘額)}；找不到能驗算的欄位就丟 ValueError。"""
+    if not rows:
+        return {}
+    width = min(len(r) for r in rows[:50])
+    nums = [[_num(x) for x in r] for r in rows]
+    for k in range(1, width - 4):
+        for name, (ip, it, ib, isl, ic) in _MARGIN_LAYOUTS.items():
+            ok = bad = active = 0
+            for v in nums:
+                xs = [v[k + ip], v[k + it], v[k + ib], v[k + isl], v[k + ic]]
+                if None in xs:
+                    continue
+                prev, bal, buy, sell, cash = xs
+                if abs(prev + buy - sell - cash - bal) <= 1:
+                    ok += 1
+                    active += (buy + sell + cash) > 0
+                else:
+                    bad += 1
+            if ok >= 20 and active >= 0.1 * ok and bad <= 0.05 * (ok + bad):
+                out = {}
+                for r, v in zip(rows, nums):
+                    if v[k + ip] is not None and v[k + it] is not None:
+                        out[str(r[0]).strip()] = (v[k + ip], v[k + it])
+                return out
+    raise ValueError(f"找不到融資欄位 (每列 {width} 欄，第一列 {rows[0][:8]})")
+
+
+def _resp_date(j) -> str:
+    if isinstance(j, dict):
+        for t in j.get("tables") or []:
+            if isinstance(t, dict) and t.get("date"):
+                return str(t["date"])
+        return str(j.get("date") or "")
+    if isinstance(j, list) and j and isinstance(j[0], dict):
+        k = next((k for k in j[0] if "date" in k.lower() or "日期" in k), None)
+        return str(j[0].get(k, "")) if k else ""
+    return ""
+
+
+def _twse_margin_day(d: dt.date) -> dict:
+    r = requests.get(TWSE_MARGIN, params={"date": d.strftime("%Y%m%d"), "selectType": "STOCK", "response": "json"},
+                     headers=UA, timeout=30)
+    j = r.json()
+    rows = _code_rows(j)
+    if not rows:
+        raise RuntimeError(f"沒有資料 ({str(j.get('stat', ''))[:30] if isinstance(j, dict) else '?'})")
+    if not _date_ok(_resp_date(j), d):
+        raise RuntimeError(f"回傳日期 {_resp_date(j)} 不符")
+    return _parse_margin(rows)
+
+
+def _tpex_margin_day(d: dt.date) -> dict:
+    errs = []
+    for method, ds in (("post", d.strftime("%Y/%m/%d")), ("post", _roc(d)), ("get", d.strftime("%Y/%m/%d")), ("get", _roc(d))):
+        try:
+            q = {"date": ds, "response": "json"}
+            r = (requests.post(TPEX_MARGIN, data=q, headers=UA, timeout=30) if method == "post"
+                 else requests.get(TPEX_MARGIN, params=q, headers=UA, timeout=30))
+            j = r.json()
+            rows = _code_rows(j)
+            if not rows:
+                errs.append(f"{method} {ds}: 空表")
+            elif not _date_ok(_resp_date(j), d):
+                errs.append(f"{method} {ds}: 回傳日期 {_resp_date(j)} 不符")
+            else:
+                return _parse_margin(rows)
+        except requests.RequestException:
+            raise                    # 連不上就不用再換參數試
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{method} {ds}: {str(e)[:120]}")
+        time.sleep(1)
+    raise RuntimeError("；".join(errs))
+
+
+def _tpex_margin_openapi(d: dt.date) -> dict:
+    """備援: 櫃買 OpenAPI 只有最新一天，日期一定要對得上才用。"""
+    j = requests.get(TPEX_MARGIN_OPENAPI, headers=UA, timeout=60).json()
+    ds = _resp_date(j)
+    if not ds or not _date_ok(ds, d):
+        raise RuntimeError(f"OpenAPI 日期 {ds or '?'} 不是 {d}")
+    return _parse_margin(_code_rows(j))
+
+
+def margin(dates: list[dt.date]) -> tuple[dict, dict]:
+    """dates: 由舊到新的交易日。回傳 ({代號: (前日餘額, 今日餘額)}, {"TW": "YYYY-MM-DD", "TWO": ...})。"""
+    out: dict = {}
+    used: dict = {}
+    notes = []
+    for mkt, label, fns in (("TW", "上市", (_twse_margin_day,)), ("TWO", "上櫃", (_tpex_margin_day, _tpex_margin_openapi))):
+        errs, down = [], set()
+        for d in list(reversed(dates))[:3]:
+            for fn in fns:
+                if fn in down:
+                    continue
+                try:
+                    part = fn(d)
+                    if part:
+                        out.update(part)
+                        used[mkt] = d.isoformat()
+                        break
+                except requests.RequestException as e:    # 網站連不上: 這個來源今天不再試，避免拖慢掃描
+                    down.add(fn)
+                    errs.append(f"{d:%m/%d} 連線失敗 {type(e).__name__}")
+                except Exception as e:  # noqa: BLE001
+                    errs.append(f"{d:%m/%d} {str(e)[:160]}")
+                time.sleep(2.5)
+            if mkt in used or len(down) == len(fns):
+                break
+        if mkt in used:
+            notes.append(f"{label} {used[mkt][5:].replace('-', '/')}")
+        else:
+            notes.append(f"{label}失敗")
+            _log(f"{label}融資失敗: " + "；".join(errs[-3:]))
+    STATUS["margin"] = "、".join(notes)
+    _log("融資餘額 " + STATUS["margin"] + f"（{len(out)} 檔）")
+    return out, used
 
 
 def _get_rows(url: str, tries: int = 3, wait: int = 10) -> list:
