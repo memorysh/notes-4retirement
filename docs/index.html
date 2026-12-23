@@ -137,6 +137,15 @@ tr.MIX td:first-child{box-shadow:inset 3px 0 var(--accent)}
 #rot svg#rrg{display:block;max-width:100%;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer}
 .rotbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
 .rotbar .tab{padding:2px 10px;font-size:12px}
+#rotFlow{margin-top:10px}
+#rotFlow .fcols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
+#rotFlow .fcol{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--card)}
+#rotFlow .fh{font-weight:700;font-size:13px;margin-bottom:4px}
+#rotFlow .fr{display:grid;grid-template-columns:7.5em 1fr 4.2em 4.8em;gap:6px;align-items:center;font-size:12.5px;padding:2px 0;cursor:pointer}
+#rotFlow .fr:hover{background:var(--line)}
+#rotFlow .fb{height:9px;border-radius:2px;min-width:2px}
+#rotFlow .fn{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#rotFlow .fv{text-align:right;font-variant-numeric:tabular-nums}
 .qd{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600;color:var(--qc);border:1px solid var(--qc)}
 svg.spark{vertical-align:middle}
 .minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
@@ -152,6 +161,12 @@ tr.wgh .sub{font-weight:400}
 .wdbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .wdbar button{font-size:12px;padding:3px 10px}
 .mini-btn{font-size:11px;padding:1px 7px;border-radius:10px;cursor:pointer}
+#liveCard{padding:10px 14px}
+#lvq{width:150px}
+#liveCard details{margin-top:6px}
+#liveCard details input{width:100%;max-width:420px;margin-top:3px}
+#liveCard details label{display:block;margin-top:6px}
+#lvMsg{margin-top:4px}
 </style>
 </head>
 <body>
@@ -167,6 +182,21 @@ tr.wgh .sub{font-weight:400}
 
 <main>
   <div class="card" id="mktCard" style="display:none"><div class="mkt" id="mkt"></div></div>
+  <div class="card" id="liveCard">
+    <div class="bar">
+      <b>個股即時查詢</b>
+      <input id="lvq" type="search" inputmode="numeric" placeholder="輸入代號，例 2330" autocomplete="off">
+      <button id="lvGo">查詢</button>
+      <span class="sub" id="lvSrc"></span>
+    </div>
+    <div class="sub" id="lvMsg"></div>
+    <details>
+      <summary>設定（存在這台裝置）</summary>
+      <label>代理網址（選填，你的 Cloudflare Worker，例 https://tw-live.xxx.workers.dev）<input id="lvProxy" type="url" placeholder="留空 = 直接連 FinMind"></label>
+      <label>FinMind token（選填，提高每小時次數上限；有設代理時建議改放在 Worker 裡）<input id="lvToken" type="password" autocomplete="off"></label>
+      <div class="sub" style="margin-top:6px">即時查詢會當場抓股價、法人、融資、營收、EPS，用和掃描相同的算法和你存的條件判斷。直接連 FinMind 時股價收盤後才更新、未還原權息；設了代理改用 Yahoo（和掃描同一個來源，盤中也有今天的K棒）。</div>
+    </details>
+  </div>
   <div class="card">
     <div class="stratbar" id="stratbar"></div>
     <div class="sub" id="sdesc"></div>
@@ -186,6 +216,7 @@ tr.wgh .sub{font-weight:400}
     </div>
     <div id="sectors"></div>
     <div id="rot"></div>
+    <div id="rotFlow"></div>
     <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table>
       <div class="empty" id="empty">載入中…</div></div>
     <div id="funnel" class="sub" style="margin-top:10px"></div>
@@ -516,10 +547,11 @@ STRATS.push({
 });
 STRATS.push({
   id: "rotation", name: "類股輪動", dir: "mix", view: true, rotView: true,
-  desc: "相對強弱輪動圖：每個類股對大盤（全市場等權）的相對強弱和它的動能，分成領先／轉弱／落後／轉強四區，多半順時針繞。從落後跨進轉強、站上月線比例回升、成交值占比放大、起漲訊號變多，都是資金可能輪到的跡象。點類股看近 20 日走勢和成員。",
+  desc: "相對強弱輪動圖：每個類股對大盤（全市場等權）的相對強弱和它的動能，分成領先／轉弱／落後／轉強四區，多半順時針繞。從落後跨進轉強、站上月線比例回升、成交值占比放大、起漲訊號變多，都是資金可能輪到的跡象。下方「法人資金流向」把每個類股成員的三大法人買賣超加總，看今天錢從哪些類股流出、流進哪些類股，以及連續流入／流出幾天（收盤後資料，屬事後確認）。點類股看近 20 日走勢和成員。",
   params: [["tail", "輪動圖尾巴", "天（1～20）", 1, 8], ["br_rise", "廣度回升 ≥ %", "站上月線比例，比近 10 日低點", 100, 0.2],
     ["flow", "資金流入：成交值占比 ≥ 倍", "近5日 / 近20日", 1, 1.2], ["sig_min", "起漲訊號增加：近5日 ≥", "檔，且多於前5日", 1, 2],
-    ["min_n", "成員至少", "檔", 1, 3], ["show_theme", "顯示", "1=產業+題材 2=只看題材 0=只看產業", 1, 1]],
+    ["min_n", "成員至少", "檔", 1, 3], ["show_theme", "顯示", "1=產業+題材 2=只看題材 0=只看產業", 1, 1],
+    ["inst_mode", "法人口徑", "3=三大法人 2=只看外資+投信（自營商多是避險，雜訊較多）", 1, 3], ["inst_streak", "法人連買／連賣 ≥", "天", 1, 3]],
   checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
   statuses: {LEAD: "領先", WEAK: "轉弱", LAG: "落後", IMPR: "轉強"},
 });
@@ -572,7 +604,7 @@ const SBYID = Object.fromEntries(STRATS.map(s => [s.id, s]));
 function alertList(m) {
   if (!m) return [];
   const A = {streak_min: 3, gap_max: 0.05, ...(current?.alerts || {})};
-  const md = current?.tw_data?.margin_date?.[m.market];
+  const md = m._margin_date || current?.tw_data?.margin_date?.[m.market];
   const out = [], lu = m.lu || 0;
   if (lu >= 2) out.push([`連${lu}漲停`, "warn", "連續收漲停，追價風險高"]);
   else if (lu === 1) out.push(["漲停", "warn", "今天收漲停"]);
@@ -716,7 +748,7 @@ function makeRow(m, st, checks) {
 }
 function compute() {
   rows = []; near = [];
-  if (!S.rotView) $("#rot").innerHTML = "";
+  if (!S.rotView) { $("#rot").innerHTML = ""; $("#rotFlow").innerHTML = ""; }
   if (!stocks.length) { $("#funnel").textContent = ""; render(); return; }
   evalAll();
   if (S.sectorView) { renderMarket(); computeSectors(); return; }
@@ -993,9 +1025,27 @@ async function showMember(code, g, back = () => showSector(g.name)) {
 // ======================================================================
 const QUAD = {LEAD: ["領先", "#d93838"], WEAK: ["轉弱", "#d48a00"], LAG: ["落後", "#22915a"], IMPR: ["轉強", "#2563d9"]};
 const quadOf = (x, y) => x == null || y == null ? null : x >= 100 ? (y >= 100 ? "LEAD" : "WEAK") : (y >= 100 ? "IMPR" : "LAG");
-let rotRows = [], selRot = null;
+let rotRows = [], selRot = null, rotInstDay = null;
 const sum = a => (a || []).reduce((s, v) => s + (v || 0), 0);
 const lastOk = a => { for (let k = (a || []).length - 1; k >= 0; k--) if (a[k] != null) return a[k]; return null; };
+// 法人: 每天買賣超合計 (億元)。舊資料只有 inst (外資＋投信)
+const instSeries = g => {
+  if (!g.inst_f) return g.inst || null;
+  const keys = P.inst_mode >= 3 ? ["inst_f", "inst_t", "inst_d"] : ["inst_f", "inst_t"];
+  return g.inst_f.map((_, k) => { const v = keys.map(key => g[key]?.[k]); return v.every(x => x == null) ? null : Math.round(sum(v) * 100) / 100; });
+};
+const instLabel = g => g && !g.inst_f ? "外資＋投信" : P.inst_mode >= 3 ? "三大法人" : "外資＋投信";   // 舊資料沒有分外資／投信／自營商
+// 從最新一天往回數連續買超 (正) / 賣超 (負) 的天數
+const streakOf = a => {
+  let n = 0;
+  for (let k = (a || []).length - 1; k >= 0; k--) {
+    const x = a[k]; if (x == null || x === 0) break;
+    if (!n) n = x > 0 ? 1 : -1; else if ((x > 0) === (n > 0)) n += n > 0 ? 1 : -1; else break;
+  }
+  return n;
+};
+const streakTxt = n => !n ? "—" : (n > 0 ? "連買 " : "連賣 ") + Math.abs(n) + " 天";
+const sgn = (v, d = 1) => v == null ? "—" : (v > 0 ? "+" : "") + (+v).toFixed(d);
 function computeRotation() {
   const R = current?.rotation;
   if (!R?.groups?.length) {
@@ -1006,6 +1056,11 @@ function computeRotation() {
   const G = R.groups.filter(g => g.n >= P.min_n && (P.show_theme >= 2 ? g.kind === "題材" : P.show_theme <= 0 ? g.kind === "產業" : true));
   const byCode = Object.fromEntries(stocks.map(m => [m.code, m]));
   const memOf = name => (current.sectors || []).find(s => s.name === name)?.codes || [];
+  // 法人資料的最新一天 = 任何族群有數字的最後一天 (當天沒抓到就往前退，網頁會標日期)
+  const FL = new Map(G.map(g => [g.name, instSeries(g)]));
+  let ki = -1;
+  for (const a of FL.values()) if (a) for (let k = a.length - 1; k > ki; k--) if (a[k] != null) { ki = k; break; }
+  rotInstDay = ki >= 0 ? (R.inst_dates || [])[ki] || null : null;
   rotRows = G.map(g => {
     const n = g.rr.length, x = g.rr[n - 1], y = g.rm[n - 1], quad = quadOf(x, y);
     const past = k => quadOf(g.rr[n - 1 - k], g.rm[n - 1 - k]);
@@ -1015,7 +1070,11 @@ function computeRotation() {
     const flow = sh20 ? sh5 / sh20 : null;
     const up5 = g.up ? sum(g.up.slice(-5)) : null, upPrev = g.up ? sum(g.up.slice(-10, -5)) : null;
     const dn5 = g.dn ? sum(g.dn.slice(-5)) : null;
-    const inst10 = g.inst ? sum(g.inst) : null, inst3 = g.inst ? sum(g.inst.slice(-3)) : null, instPrev = g.inst ? sum(g.inst.slice(0, -3)) : null;
+    const fl0 = FL.get(g.name), fl = fl0 && ki >= 0 ? fl0.slice(0, ki + 1) : null;
+    const inst10 = fl ? sum(fl) : null, inst3 = fl ? sum(fl.slice(-3)) : null, instPrev = fl ? sum(fl.slice(0, -3)) : null;
+    const instDay = fl ? fl.at(-1) : null, inst5 = fl ? sum(fl.slice(-5)) : null, instStreak = fl ? streakOf(fl) : null;
+    const instNb = g.inst_nb && ki >= 0 ? g.inst_nb[ki] : null, instNs = g.inst_ns && ki >= 0 ? g.inst_ns[ki] : null;
+    const part = key => g[key] && ki >= 0 ? {day: g[key][ki], d5: sum(g[key].slice(Math.max(0, ki - 4), ki + 1))} : null;
     const up = [], dn = [];
     if (quad === "IMPR" && from === "LAG") up.push("落後→轉強");
     if (quad === "LEAD" && from === "IMPR") up.push("轉強→領先");
@@ -1023,15 +1082,18 @@ function computeRotation() {
     if (flow != null && flow >= P.flow) up.push("資金流入");
     if (up5 != null && up5 >= P.sig_min && up5 > upPrev) up.push(`起漲訊號增加 ${upPrev}→${up5}`);
     if (inst3 != null && inst3 > 0 && instPrev < 0) up.push("法人轉買");
+    else if (instStreak >= P.inst_streak) up.push(`法人連買 ${instStreak} 天`);
     if (quad === "WEAK" && from === "LEAD") dn.push("領先→轉弱");
     if (quad === "LAG" && from === "WEAK") dn.push("轉弱→落後");
     if (br != null && br10.length && Math.max(...br10) - br >= P.br_rise && br < br5) dn.push("廣度轉弱");
     if (flow != null && flow <= 1 / P.flow) dn.push("資金流出");
     if (inst3 != null && inst3 < 0 && instPrev > 0) dn.push("法人轉賣");
+    else if (instStreak != null && instStreak <= -P.inst_streak) dn.push(`法人連賣 ${-instStreak} 天`);
     // 可能輪動: 剛從落後進入轉強 (轉好跡象多於轉弱)，或在落後／轉強區且轉好跡象比轉弱多 2 項以上
     const hot = (up.includes("落後→轉強") && up.length > dn.length) || ((quad === "IMPR" || quad === "LAG") && up.length - dn.length >= 2);
     const mem = memOf(g.name).map(c => byCode[c]).filter(Boolean);
     return {...g, x, y, quad, from, brNow: br, br_prev: br10.length ? br10[0] : null, flow, shNow: g.sh[n - 1], up5, upPrev, dn5, inst10,
+      fl, instDay, inst5, instStreak, instNb, instNs, pf: part("inst_f"), pt: part("inst_t"), pd: part("inst_d"),
       tags_up: up, tags_dn: dn, hot, score: up.length - dn.length, mem};
   });
   rotRows.sort((a, b) => (b.hot - a.hot) || (b.score - a.score) || ((b.y ?? 0) - (a.y ?? 0)));
@@ -1043,7 +1105,9 @@ function computeRotation() {
 }
 function rotVisible() {
   const q = $("#q").value.trim().toLowerCase();
-  let r = rotRows.filter(g => (filter === "ALL" || (filter === "HOT" ? g.hot : g.quad === filter)) && (!q || g.name.toLowerCase().includes(q)));
+  const fOk = g => filter === "ALL" || (filter === "HOT" ? g.hot : filter === "IN" ? (g.instStreak ?? 0) >= P.inst_streak
+    : filter === "OUT" ? (g.instStreak ?? 0) <= -P.inst_streak : g.quad === filter);
+  let r = rotRows.filter(g => fOk(g) && (!q || g.name.toLowerCase().includes(q)));
   if (sortKey) r = [...r].sort((a, b) => { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
   return r;
 }
@@ -1063,15 +1127,18 @@ function spark(vals, opt = {}) {
   return `<svg class="spark" width="${w}" height="${h}"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.5"/></svg>`;
 }
 const ROT_COLS = [["name", "類股", "l"], ["quad", "象限", "l"], ["tags", "訊號", "l"], ["n", "檔數"], ["x", "相對強弱"], ["y", "動能"],
-  ["brNow", "站上月線（20日）"], ["shNow", "成交值占比（20日）"], ["up5", "起漲訊號 5日（20日）"], ["inst10", "法人 10日(億)"]];
+  ["brNow", "站上月線（20日）"], ["shNow", "成交值占比（20日）"], ["up5", "起漲訊號 5日（20日）"], ["instDay", "法人今日(億)"], ["instStreak", "連續"], ["inst5", "法人 5日(億)"], ["inst10", "法人 10日(億)"]];
 function renderRotation() {
   $("#sectors").innerHTML = ""; $("#nearCard").style.display = "none";
   const tabs = [["ALL", "全部", rotRows.length], ["HOT", "★ 可能輪動", rotRows.filter(g => g.hot).length],
-    ...Object.entries(QUAD).map(([q, [t]]) => [q, t, rotRows.filter(g => g.quad === q).length])];
+    ...Object.entries(QUAD).map(([q, [t]]) => [q, t, rotRows.filter(g => g.quad === q).length]),
+    ...(rotInstDay ? [["IN", `法人連買≥${P.inst_streak}天`, rotRows.filter(g => (g.instStreak ?? 0) >= P.inst_streak).length],
+      ["OUT", `法人連賣≥${P.inst_streak}天`, rotRows.filter(g => (g.instStreak ?? 0) <= -P.inst_streak).length]] : [])];
   $("#tabs").innerHTML = tabs.map(([f, t, n]) => `<button class="tab ${filter === f ? "on" : ""}" data-f="${f}">${t} ${n}</button>`).join("");
   document.querySelectorAll("#tabs .tab").forEach(b => b.onclick = () => { filter = b.dataset.f; renderRotation(); });
   const r = rotVisible();
   drawRRG(r);
+  drawFlow();
   $("#tbl thead").innerHTML = "<tr>" + ROT_COLS.map(([k, t, f]) => `<th data-k="${k}" class="${f === "l" ? "l" : ""} ${sortKey === k ? "sorted" + (sortAsc ? " asc" : "") : ""}">${t}</th>`).join("") + "</tr>";
   document.querySelectorAll("#tbl th").forEach(th => th.onclick = () => { const k = th.dataset.k; if (k === "tags") return; sortAsc = sortKey === k ? !sortAsc : false; sortKey = k; renderRotation(); });
   const pct = v => v == null ? "—" : (v * 100).toFixed(0) + "%";
@@ -1084,7 +1151,10 @@ function renderRotation() {
     <td title="10 天前 ${pct(g.br_prev)}">${spark(g.br, {lo: 0, hi: 1})} ${pct(g.brNow)}</td>
     <td title="近5日／近20日 ${g.flow == null ? "—" : g.flow.toFixed(2)} 倍">${spark(g.sh)} ${g.shNow == null ? "—" : g.shNow.toFixed(2) + "%"}</td>
     <td title="前 5 日 ${g.upPrev ?? "—"} 檔">${R.sig_ok ? spark(g.up, {bars: true, lo: 0}) + " " + g.up5 : "—"}</td>
-    <td>${g.inst ? spark(g.inst, {bars: true}) + " " + cell(Math.round(g.inst10 * 10) / 10, "signed") : "—"}</td></tr>`).join("");
+    <td title="${g.instNb != null ? `買超 ${g.instNb} 檔、賣超 ${g.instNs} 檔` : ""}">${g.fl ? spark(g.fl, {bars: true}) + " " + cell(Math.round(g.instDay * 10) / 10, "signed") : "—"}</td>
+    <td class="${(g.instStreak ?? 0) > 0 ? "pos" : (g.instStreak ?? 0) < 0 ? "neg" : ""}">${g.fl ? streakTxt(g.instStreak) : "—"}</td>
+    <td>${g.fl ? cell(Math.round(g.inst5 * 10) / 10, "signed") : "—"}</td>
+    <td>${g.fl ? cell(Math.round(g.inst10 * 10) / 10, "signed") : "—"}</td></tr>`).join("");
   $("#empty").style.display = r.length ? "none" : "block";
   $("#empty").textContent = rotRows.length ? "沒有符合篩選的族群" : "這天沒有類股輪動資料";
   document.querySelectorAll("#tbl tbody tr").forEach(tr => tr.onclick = () => showRot(tr.dataset.name));
@@ -1154,6 +1224,27 @@ function drawRRG(r) {
   box.querySelectorAll("[data-lab]").forEach(b => b.onclick = () => { store.set("bo_rot_lab", b.dataset.lab); drawRRG(rotVisible()); });
   box.querySelectorAll(".rg, .rl").forEach(el => el.onclick = () => showRot(el.dataset.name));
 }
+// 法人資金流向: 今天流入 / 流出最多的類股 (成員法人買賣超加總)
+function drawFlow() {
+  const box = $("#rotFlow");
+  if (!rotRows.length) { box.innerHTML = ""; return; }
+  const G = rotRows.filter(g => g.instDay != null);
+  if (!G.length) { box.innerHTML = `<div class="sub">這天沒有法人買賣超資料，法人資金流向無法計算（${esc(current?.tw_data?.institutional || "")}）。</div>`; return; }
+  const N = 8, ins = G.filter(g => g.instDay > 0).sort((a, b) => b.instDay - a.instDay), outs = G.filter(g => g.instDay < 0).sort((a, b) => a.instDay - b.instDay);
+  const mx = Math.max(...G.map(g => Math.abs(g.instDay)), 0.01);
+  const row = g => `<div class="fr" data-name="${esc(g.name)}" title="${esc(g.name)}　5日 ${sgn(g.inst5)} 億${g.instNb != null ? `　今天買超 ${g.instNb} 檔、賣超 ${g.instNs} 檔（共 ${g.n} 檔）` : ""}">
+    <span class="fn">${g.hot ? "★" : ""}${esc(g.name)}</span><span><div class="fb" style="width:${(Math.abs(g.instDay) / mx * 100).toFixed(0)}%;background:${g.instDay > 0 ? "var(--up)" : "var(--down)"}"></div></span>
+    <span class="fv ${g.instDay > 0 ? "pos" : "neg"}">${sgn(g.instDay)}</span><span class="sub">${streakTxt(g.instStreak)}</span></div>`;
+  const col = (t, a) => `<div class="fcol"><div class="fh">${t}</div>${a.length ? a.slice(0, N).map(row).join("") : '<div class="sub">沒有</div>'}</div>`;
+  const runs = (s, a) => a.length ? `${s}：${a.slice(0, 6).map(g => `${esc(g.name)} ${Math.abs(g.instStreak)} 天`).join("、")}${a.length > 6 ? ` 等 ${a.length} 個` : ""}` : "";
+  const inRun = G.filter(g => g.instStreak >= P.inst_streak).sort((a, b) => b.instStreak - a.instStreak || b.inst5 - a.inst5);
+  const outRun = G.filter(g => g.instStreak <= -P.inst_streak).sort((a, b) => a.instStreak - b.instStreak || a.inst5 - b.inst5);
+  const old = !G[0].inst_f ? "（這天是舊資料）" : "";
+  box.innerHTML = `<div class="rotbar"><b>法人資金流向</b><span class="sub">${esc(rotInstDay || "")}　${instLabel(G[0])}${old}買賣超按類股加總（億元，股數 × 當天收盤）　流入 ${ins.length} 個類股、流出 ${outs.length} 個。收盤後資料，看的是已經發生的流向。點類股看細節。</span></div>
+    <div class="fcols">${col("今天流入最多", ins)}${col("今天流出最多", outs)}</div>
+    <div class="sub" style="margin-top:4px">${[runs(`<span class="pos">連續流入 ≥ ${P.inst_streak} 天</span>`, inRun), runs(`<span class="neg">連續流出 ≥ ${P.inst_streak} 天</span>`, outRun)].filter(Boolean).join("　") || `沒有類股連續流入或流出 ${P.inst_streak} 天以上`}</div>`;
+  box.querySelectorAll(".fr").forEach(el => el.onclick = () => showRot(el.dataset.name));
+}
 // 點族群: 近 20 日四張小圖 + 成員
 function miniChart(title, vals, dates, opt = {}) {
   const W = 300, H = 120, l = 34, rgt = 6, t = 18, b = 18;
@@ -1192,7 +1283,9 @@ function showRot(name) {
   $("#cTitle").textContent = `${g.name}${g.kind === "題材" ? "（題材）" : ""}　類股輪動（近 ${R.dates.length} 個交易日，${g.n} 檔）`;
   $("#cKv").innerHTML = [["象限", (QUAD[g.quad]?.[0] || "—") + (g.from ? `（5 天內從${QUAD[g.from][0]}）` : "")], ["相對強弱", g.x], ["動能", g.y],
     ["站上月線", g.brNow == null ? "—" : pc(g.brNow)], ["成交值占比", g.shNow == null ? "—" : g.shNow.toFixed(2) + "%"],
-    ["起漲訊號 5 日", R.sig_ok ? `${g.up5}（前 5 日 ${g.upPrev}）` : "—"]]
+    ["起漲訊號 5 日", R.sig_ok ? `${g.up5}（前 5 日 ${g.upPrev}）` : "—"],
+    ...(g.fl ? [[`${instLabel(g)} ${rotInstDay || ""}`, `${sgn(g.instDay)} 億，${streakTxt(g.instStreak)}`],
+      ...(g.instNb != null ? [["法人買超／賣超", `${g.instNb}／${g.instNs} 檔`]] : [])] : [])]
     .map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("");
   $("#maLegend").style.display = "none"; $("#tfBtns").style.display = "none"; $("#sigLegend").innerHTML = ""; $("#fund").innerHTML = "";
   $("#lineLegend").innerHTML = (g.tags_up.map(t => `<span class="tag up">${esc(t)}</span>`).join("") + g.tags_dn.map(t => `<span class="tag down">${esc(t)}</span>`).join("")) || "";
@@ -1205,7 +1298,8 @@ function showRot(name) {
     miniChart("站上 20 日線比例", g.br, D, {lo: 0, hi: 1, ref: 0.5, fmt: x => (x * 100).toFixed(0) + "%"}) +
     miniChart("成交值占全市場", g.sh, D, {fmt: x => (+x).toFixed(2) + "%"}) +
     (R.sig_ok ? miniChart("每天新出現的起漲訊號（檔）", g.up, D, {bars: true, fmt: x => Math.round(x)}) : "") +
-    (g.inst ? miniChart("外資＋投信買賣超（億元）", g.inst, R.inst_dates, {bars: true, fmt: x => (+x).toFixed(1)}) : "") + `</div>`;
+    (g.fl ? miniChart(`${instLabel(g)}買賣超（億元）`, g.fl, (R.inst_dates || []).slice(0, g.fl.length), {bars: true, fmt: x => (+x).toFixed(1),
+      note: g.pf ? [["外資", g.pf], ["投信", g.pt], ["自營商", g.pd]].map(([t, v]) => v ? `${t} 今日 ${sgn(v.day)}／5日 ${sgn(v.d5)}` : "").filter(Boolean).join("　") + "（億）" : ""}) : "") + `</div>`;
   const mem = [...g.mem].sort((a, b) => (b.ret_1m ?? -9) - (a.ret_1m ?? -9));
   $("#members").innerHTML = mem.length ? `<h3>${esc(g.name)} 成員（依近 20 日報酬排序，點一下看個股 K 線）</h3><div class="tablewrap" style="max-height:38vh"><table>
     <thead><tr><th class="l">★</th><th class="l">代號</th><th class="l">名稱</th><th>收盤</th><th>今日%</th><th>20日%</th><th>RS</th><th>站上月線</th><th class="l">今天符合策略</th></tr></thead><tbody>` +
@@ -1219,9 +1313,11 @@ function showRot(name) {
 }
 function exportRotation() {
   const r = rotVisible(), p = v => v == null ? "" : (v * 100).toFixed(1);
-  const head = ["類股", "類型", "象限", "5天內從", "可能輪動", "轉好跡象", "轉弱跡象", "檔數", "相對強弱", "動能", "站上月線%", "10天前站上月線%", "成交值占比%", "資金比重(5日/20日)", "起漲訊號5日", "前5日", "法人10日(億)"];
+  const head = ["類股", "類型", "象限", "5天內從", "可能輪動", "轉好跡象", "轉弱跡象", "檔數", "相對強弱", "動能", "站上月線%", "10天前站上月線%", "成交值占比%", "資金比重(5日/20日)", "起漲訊號5日", "前5日", "法人口徑", "法人日期", "法人今日(億)", "連續天數(正=買)", "法人5日(億)", "法人10日(億)", "今日買超檔數", "今日賣超檔數", "外資今日(億)", "投信今日(億)", "自營商今日(億)"];
   const lines = r.map(g => [g.name, g.kind, QUAD[g.quad]?.[0] || "", g.from ? QUAD[g.from][0] : "", g.hot ? "★" : "", g.tags_up.join("、"), g.tags_dn.join("、"), g.n, g.x, g.y,
-    p(g.brNow), p(g.br_prev), g.shNow, g.flow == null ? "" : g.flow.toFixed(2), g.up5 ?? "", g.upPrev ?? "", g.inst10 == null ? "" : g.inst10.toFixed(1)]);
+    p(g.brNow), p(g.br_prev), g.shNow, g.flow == null ? "" : g.flow.toFixed(2), g.up5 ?? "", g.upPrev ?? "",
+    g.fl ? instLabel(g) : "", g.fl ? rotInstDay || "" : "", g.instDay == null ? "" : g.instDay.toFixed(2), g.instStreak ?? "", g.inst5 == null ? "" : g.inst5.toFixed(2),
+    g.inst10 == null ? "" : g.inst10.toFixed(1), g.instNb ?? "", g.instNs ?? "", g.pf?.day ?? "", g.pt?.day ?? "", g.pd?.day ?? ""]);
   const csv = "﻿" + [head, ...lines].map(a => a.map(x => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
@@ -1647,12 +1743,15 @@ function lookupHint(n) {
   const q = $("#q").value.trim();
   if (n || !q || !stocks.length) return;
   const ms = lookupMatches(q);
-  if (!ms.length) { $("#empty").textContent = `全市場也找不到「${q}」（可能成交值或股價太低，不在掃描範圍）。`; return; }
+  const live = /^\d{4,6}[A-Za-z]?$/.test(q) ? ` <a data-live="${esc(q)}" style="cursor:pointer">→ 即時查詢 ${esc(q)}</a>` : "";
+  if (!ms.length) { $("#empty").innerHTML = `全市場也找不到「${esc(q)}」（可能成交值或股價太低，不在掃描範圍）。${live}`;
+    document.querySelectorAll("#empty [data-live]").forEach(a => a.onclick = () => liveLookup(a.dataset.live)); return; }
   $("#empty").innerHTML = `「${esc(S.name)}」裡沒有「${esc(q)}」，全市場找到：<div class="lookup">` +
     ms.map(m => { const h = (m._hits || []).map(NAME).join("、");
       return `<a data-open="${esc(m.code)}" title="${esc(h ? "今天符合：" + h : "今天沒有符合任何策略")}">${esc(m.code)} ${esc(m.name)}${h ? " ✓" : ""}</a>`; }).join("") +
-    `</div><div class="sub" style="margin-top:4px">✓ = 今天符合某個策略（滑過看是哪個）。點了開線圖。</div>`;
+    `</div><div class="sub" style="margin-top:4px">✓ = 今天符合某個策略（滑過看是哪個）。點了開線圖。${live}</div>`;
   document.querySelectorAll("#empty [data-open]").forEach(a => a.onclick = () => showChart(a.dataset.open));
+  document.querySelectorAll("#empty [data-live]").forEach(a => a.onclick = () => liveLookup(a.dataset.live));
 }
 function lookupRow(code) {
   const m = stocks.find(x => x.code === code);
@@ -1728,7 +1827,7 @@ async function drawCandles(i, lines, resp) {
 function alertBlock(m) {
   if (!m || !("lu" in m || "trust_days" in m)) return "";
   const A = {gap_max: 0.05, ...(current?.alerts || {})};
-  const md = current?.tw_data?.margin_date?.[m.market];
+  const md = m._margin_date || current?.tw_data?.margin_date?.[m.market];
   const days = (v, n) => v == null ? `${n} —` : v > 0 ? `${n}連買 <b class="pos">${v}</b> 天` : v < 0 ? `${n}連賣 <b class="neg">${-v}</b> 天` : `${n} 最近一天沒買賣`;
   const it = [days(m.trust_days, "投信"), days(m.foreign_days, "外資")];
   if (m.margin_chg != null) it.push(`融資 <b class="${m.margin_chg > 0 ? "pos" : m.margin_chg < 0 ? "neg" : ""}">${m.margin_chg > 0 ? "+" : ""}${m.margin_chg.toLocaleString()}</b> 張` +
@@ -1886,6 +1985,7 @@ $("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme
 applyTheme(document.documentElement.dataset.theme || "light");
 init();
 </script>
+<script src="live.js"></script>
 <script>
 // 可安裝成手機 App (PWA)
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(e => console.log("SW", e)));
