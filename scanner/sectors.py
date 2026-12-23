@@ -105,7 +105,10 @@ def sector_dates(data: dict[str, pd.DataFrame]) -> list[str]:
 #   br  站上 20 日線的成員比例 (廣度)
 #   sh  成交值占全市場的比例 (%)
 #   up / dn  當天出現新的起漲 / 起跌訊號的成員檔數 (歷史回放，同一檔 5 天內重複只算第一次)
-#   inst 近 10 日外資 + 投信買賣超 (億元)
+#   inst 近 10 日外資 + 投信買賣超 (億元)，舊欄位，今日精選等仍用它
+#   inst_f / inst_t / inst_d  外資 / 投信 / 自營商 各自每天的買賣超 (億元)；那天沒有任何成員有資料 = null
+#   inst_nb / inst_ns  每天三大法人合計「買超 / 賣超」的成員檔數 (看是少數幾檔還是整個族群在買)
+#   三大法人合計、今天流入流出、連續幾天流入流出，由網頁從上面幾欄算 (可切換只看外資 + 投信)
 # 全部用掃描時下載的歷史股價重算，所以第一天就有完整 20 天走勢，不用慢慢累積。
 # 基準用「網頁可篩選股票的等權平均」而不是加權指數: 類股指數也是等權，
 # 而且加權指數台積電比重很大，用它當基準時台積電一漲，所有類股都會看起來轉弱。
@@ -167,20 +170,40 @@ def rotation_stats(stocks: list[dict], data: dict[str, pd.DataFrame], themes: di
             "inst": None,
         }
         if insti and inst_days:
-            tot = [0.0] * len(inst_days)
+            nd = len(inst_days)
+            tot = [0.0] * nd
             got = False
+            part = {k: [0.0] * nd for k in ("foreign", "trust", "dealer")}     # 各法人買賣超金額
+            has = {k: [False] * nd for k in part}                              # 那天有沒有任何成員有資料
+            nb, ns = [0] * nd, [0] * nd
             for c in codes:
                 it = insti.get(c)
                 if not it:
                     continue
                 for k, d in enumerate(inst_days):
                     px = inst_close.at[d, c] if d in inst_close.index else np.nan
+                    if not np.isfinite(px):
+                        continue
                     v = sum(x for x in (it["foreign"][k], it["trust"][k]) if x is not None)
-                    if np.isfinite(px):
-                        tot[k] += v * px
-                        got = True
+                    tot[k] += v * px
+                    got = True
+                    v3, any3 = 0.0, False
+                    for key in part:
+                        x = (it.get(key) or [None] * nd)[k]
+                        if x is None:
+                            continue
+                        part[key][k] += x * px
+                        has[key][k] = any3 = True
+                        v3 += x
+                    if any3 and v3 > 0:
+                        nb[k] += 1
+                    elif any3 and v3 < 0:
+                        ns[k] += 1
             if got:
                 g["inst"] = [round(float(v) / 1e8, 2) for v in tot]
+                for key, short in (("foreign", "f"), ("trust", "t"), ("dealer", "d")):
+                    g["inst_" + short] = [round(float(v) / 1e8, 2) if has[key][k] else None for k, v in enumerate(part[key])]
+                g["inst_nb"], g["inst_ns"] = nb, ns
         out.append(g)
     return {
         "dates": [str(d.date()) for d in days],

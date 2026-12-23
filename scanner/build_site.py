@@ -156,6 +156,21 @@ def write_json(path: str, obj) -> None:
         json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
 
 
+def rs_dist(data: dict) -> dict:
+    """全市場 1M/3M/6M 漲幅的 0~100% 分位 (每 0.5% 一點)，給網頁「即時查詢」算 RS 百分位用，和 rs_table() 同一群股票。"""
+    r = {"ret_1m": [], "ret_3m": [], "ret_6m": []}
+    for df in data.values():
+        c = df["Close"]
+        if len(c) >= 127:
+            r["ret_1m"].append(c.iloc[-1] / c.iloc[-22] - 1)
+            r["ret_3m"].append(c.iloc[-1] / c.iloc[-64] - 1)
+            r["ret_6m"].append(c.iloc[-1] / c.iloc[-127] - 1)
+    out = {"n": len(r["ret_6m"])}
+    for k, v in r.items():
+        out[k] = [round(float(x), 4) for x in pd.Series(v).quantile([i / 200 for i in range(201)])] if v else []
+    return out
+
+
 def main() -> int:
     p, cfg = load_params()
     now = dt.datetime.now(TZ)
@@ -339,6 +354,7 @@ def main() -> int:
         "replay_today": rp.get("today", {}),
         "stock_cols": cols,
         "stocks": [[m[c] for c in cols] for m in stocks],
+        "rs_dist": rs_dist(data),
     }
     write_json(os.path.join(DATA, "history", f"{day}.json"), payload)
     write_json(os.path.join(DATA, "latest.json"), payload)
