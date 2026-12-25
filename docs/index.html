@@ -65,6 +65,19 @@ tr.sel{background:var(--watch)}
 .empty{padding:36px;text-align:center;color:var(--muted)}
 #chartCard{display:none}
 #chartHead h2{font-size:16px;margin:0 0 4px}
+#chartHead{display:flex;gap:10px;align-items:flex-start}
+#chartHead>.grow{min-width:0}
+#aiWrap{display:inline-flex;flex:none}
+#aiBtn{border-radius:7px 0 0 7px;background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600;white-space:nowrap}
+#aiMore{border-radius:0 7px 7px 0;border-left:0;padding:6px 9px}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+#aiToast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,20px);max-width:min(560px,92vw);background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:50;box-shadow:0 4px 18px rgba(0,0,0,.25)}
+#aiToast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#aiToast a{color:inherit;text-decoration:underline;cursor:pointer}
+#aiDlg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:60;padding:12px}
+#aiDlg.on{display:flex}
+#aiDlg .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;width:min(760px,100%);max-height:92vh;display:flex;flex-direction:column}
+#aiTxt{width:100%;flex:1;min-height:45vh;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;resize:vertical;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)}
 .kv{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
 .kv b{color:var(--ink);font-weight:600}
 #chart{height:420px;margin-top:10px}
@@ -244,7 +257,7 @@ tr.wgh .sub{font-weight:400}
   </div>
 
   <div class="card" id="chartCard">
-    <div id="chartHead"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div>
+    <div id="chartHead"><div class="grow"><h2 id="cTitle"></h2><div class="kv" id="cKv"></div></div><span id="aiWrap" style="display:none"><button id="aiBtn" title="把這檔的資料整理成提問，複製並開啟 Claude（Shift + 點 = 先看內容）">股票分析</button><button id="aiMore" title="先看或修改提問內容、設定開啟方式">⋯</button></span></div>
     <div id="chart"></div>
     <div class="legend"><span id="tfBtns"><button class="tab" data-tf="d">日線</button> <button class="tab" data-tf="w">週線</button>　</span><span id="maLegend"></span>
       <span id="lineLegend"></span></div>
@@ -972,6 +985,7 @@ function exportSectors() {
 }
 function showSector(name) {
   const g = sectorRows.find(x => x.name === name); if (!g) return;
+  aiSet(null);
   selSector = name; selected = null; renderSectorTable();
   $("#chartCard").style.display = "block";
   $("#cTitle").textContent = `${g.name}${g.kind === "題材" ? "（題材）" : ""}　類股指數（等權，${g.n} 檔）`;
@@ -1277,7 +1291,7 @@ function showRot(name) {
   if (selRot === name && $("#chartCard").style.display !== "none") {     // 再點一次 = 取消選取
     selRot = null; $("#chartCard").style.display = "none"; $("#members").innerHTML = ""; renderRotation(); return;
   }
-  selRot = name; selected = null; renderRotation();
+  selRot = name; selected = null; renderRotation(); aiSet(null);
   const R = current.rotation, pc = v => (v * 100).toFixed(0) + "%";
   $("#chartCard").style.display = "block";
   $("#cTitle").textContent = `${g.name}${g.kind === "題材" ? "（題材）" : ""}　類股輪動（近 ${R.dates.length} 個交易日，${g.n} 檔）`;
@@ -1789,8 +1803,10 @@ async function drawCandles(i, lines, resp) {
   $("#maLegend").style.display = ""; $("#tfBtns").style.display = "";
   $("#sigLegend").innerHTML = "";
   $("#lineLegend").innerHTML = lines.map(([t, , c]) => `<span style="color:${c}">┄ ${esc(t)}</span>`).join("");
+  aiSet({i, j: null});
   if (!resp.ok) { if (chart) { chart.remove(); } chart = null; maS = {}; chartMissing(i); renderFund(i, null); return; }
   const j = resp._json || (resp._json = await resp.json());     // 切換日/週線時重畫，不用再下載
+  aiSet({i, j});
   lastDraw = [i, lines, resp];
   renderFund(i, j);
   const V = chartView(j);
@@ -1983,6 +1999,230 @@ function applyTheme(t) {
 }
 $("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme || "light");
+// ======================================================================
+// 股票分析: 把線圖這檔的資料整理成一段提問，複製後開啟 Claude，貼上就有分析 (用自己的帳號，不用 API 費用)
+// ======================================================================
+let aiCtx = null;
+const AI_OPEN = [["web", "開 Claude 網頁"], ["app", "開 Claude 桌面 App"], ["none", "只複製"]];
+const aiOpenMode = () => store.get("bo_ai_open", "web");
+function aiSet(ctx) {
+  aiCtx = ctx;
+  const b = $("#aiWrap"); if (b) b.style.display = ctx ? "" : "none";
+}
+const aiN = (v, d = 2) => { if (v == null || !isFinite(v)) return "—"; const s = (+v).toFixed(d); return d ? s.replace(/\.?0+$/, "") : s; };
+const aiP = (v, d = 1) => v == null || !isFinite(v) ? "—" : (v > 0 ? "+" : "") + (v * 100).toFixed(d) + "%";
+const aiU = (v, d = 1) => v == null || !isFinite(v) ? "—" : (v * 100).toFixed(d) + "%";          // 不帶正負號
+const aiPr = (v, d = 1) => v == null || !isFinite(v) ? "—" : (v > 0 ? "+" : "") + (+v).toFixed(d) + "%";    // 已是百分比 (營收年增)
+const aiS = v => v == null ? "—" : (v > 0 ? "+" : "") + Math.round(v).toLocaleString();
+const aiYes = v => v == null ? "—" : v ? "是" : "否";
+const aiDays = (v, n) => v == null ? `${n}：沒有資料` : v > 0 ? `${n}連買 ${v} 天` : v < 0 ? `${n}連賣 ${-v} 天` : `${n}最近一天沒買賣`;
+
+function aiPrompt(ctx) {
+  const {i, j} = ctx;
+  const m = i.m || stocks.find(x => x.code === i.code) || {};
+  const live = i.status === "LIVE" && typeof liveCur !== "undefined" && liveCur?.code === i.code ? liveCur : null;
+  const bars = j?.bars || [], last = bars.at(-1);
+  const mk = m.market === "TWO" ? "上櫃" : m.market === "TW" ? "上市" : "";
+  const day = live ? last?.[0] : current?.date || last?.[0];
+  const L = [];
+  const sec = t => L.push("", `【${t}】`);
+  const desc = [mk, m.industry || i.industry].filter(Boolean).join("，");
+  L.push(`請幫我分析台股 ${i.code} ${i.name || m.name || ""}${desc ? `（${desc}）` : ""}。`);
+  L.push(`下面是我的掃描程式整理的資料${day ? `，資料日期 ${day}` : ""}${live ? `（即時查詢，價格來源 ${live.px?.src || "—"}）` : ""}。價格單位是元，成交量和法人、融資單位是張。`);
+  if (!live && !isLatest && current?.date && last && last[0] !== current.date)
+    L.push(`注意：指標和策略結果是 ${current.date} 那天的掃描，K 線則到 ${last[0]}。`);
+
+  // ---- 價格與均線 ----
+  sec("價格與均線");
+  const close = m.close ?? last?.[4];
+  L.push(`收盤 ${aiN(close)}，當日 ${aiP(m.chg, 2)}；當日量是 20 日均量的 ${aiN(m.vol_x20)} 倍、50 日均量的 ${aiN(m.vol_x50 ?? m.vol_x)} 倍；20 日平均成交值 ${m.turnover20 == null ? "—" : aiN(m.turnover20 / 1e8, 1) + " 億元"}。`);
+  const maLast = (ma, k) => { const a = ma?.[k]; return a?.length ? a.at(-1)[1] : null; };
+  if (j?.ma) L.push(`日線均線：MA10 ${aiN(maLast(j.ma, "ma10"))}、MA20 ${aiN(maLast(j.ma, "ma20"))}、MA50 ${aiN(maLast(j.ma, "ma50"))}` +
+    (j.w?.ma ? `；週線：10週 ${aiN(maLast(j.w.ma, "ma10"))}、30週 ${aiN(maLast(j.w.ma, "ma30"))}、40週 ${aiN(maLast(j.w.ma, "ma40"))}` : "") + "。");
+  L.push(`股價距離均線：MA10 ${aiP(m.d_ma10)}、MA20 ${aiP(m.d_ma20)}、MA50 ${aiP(m.d_ma50)}、MA150 ${aiP(m.d_ma150)}、MA200 ${aiP(m.d_ma200)}；` +
+    `MA50 近 10 日斜率 ${aiP(m.ma50_slope, 2)}、MA200 近 22 日斜率 ${aiP(m.ma200_slope, 2)}；MA50>MA150 ${aiYes(m.ma50_gt_150)}、MA150>MA200 ${aiYes(m.ma150_gt_200)}。`);
+  L.push(`漲幅：近 1 個月 ${aiP(m.ret_1m)}、3 個月 ${aiP(m.ret_3m)}、6 個月 ${aiP(m.ret_6m)}；離 52 週高點 ${aiP(m.from_52w_high)}、離 52 週低點 ${aiP(m.from_52w_low)}。`);
+  L.push(`RS（相對全市場強弱）${m.rs == null ? "—" : fv(m.rs, "rs")}；ADR（20 日平均振幅）${aiN(m.adr)}%。`);
+
+  // ---- 型態 ----
+  if (m.pivot != null) {
+    sec("近期盤整型態（掃描程式的算法）");
+    L.push(`近 ${m.base_days ?? "—"} 個交易日的盤整區：高點 ${aiN(m.pivot)}（${m.pivot_date || "—"}）、低點 ${aiN(m.base_low)}（${m.low_date || "—"}），深度 ${aiU(m.depth)}；` +
+      `${m.dist > 0 ? `收盤離高點還差 ${aiU(m.dist)}` : `收盤已高於盤整高點 ${aiU(-m.dist)}`}；盤整前漲幅 ${aiU(m.prior_gain, 0)}；振幅收斂比 ${aiN(m.contraction)}（小於 1 = 越來越窄）；低點墊高 ${aiYes(m.higher_lows)}；近 5 日量 / 50 日均量 ${aiN(m.vol_dryup)}。`);
+    const sq = [m.sq_now ? "布林通道在肯特納通道內（擠壓中）" : null, m.nr7_prev ? "前一天是 7 日最窄振幅" : null,
+      m.death_cross ? "5 日線剛跌破 20 日線" : null, m.break_low20 ? "跌破 20 日低點" : null].filter(Boolean);
+    if (sq.length) L.push(sq.join("；") + "。");
+  }
+
+  // ---- 近期 K 線 ----
+  if (bars.length) {
+    sec(`近 ${Math.min(20, bars.length)} 個交易日日K（日期 開 高 低 收 量）`);
+    for (const [d, o, h, l, c, v] of bars.slice(-20)) L.push(`${d} ${aiN(o)} ${aiN(h)} ${aiN(l)} ${aiN(c)} ${Math.round(v / 1000).toLocaleString()}`);
+    const W = j.w?.bars || [];
+    if (W.length) L.push(`近 ${Math.min(12, W.length)} 週週線收盤：` + W.slice(-12).map(b => `${b[0].slice(5)} ${aiN(b[4])}`).join("、"));
+  }
+
+  // ---- 策略訊號 ----
+  sec("我的策略訊號");
+  const hasChips = m.trust_streak != null;
+  const res = live ? live.res : STRATS.filter(s => !s.view && (s.needs !== "chips" || hasChips)).map(s => {
+    try { const ps = paramsFor(s), ch = s.checks(m, ps), fail = ch.filter(c => !c.ok); return {s, ok: !fail.length, fail: fail[0]}; }
+    catch { return null; }
+  }).filter(Boolean);
+  const okUp = res.filter(x => x.ok && x.s.dir === "up").map(x => x.s.name), okDn = res.filter(x => x.ok && x.s.dir === "down").map(x => x.s.name);
+  L.push(`今天符合的起漲策略：${okUp.length ? okUp.join("、") : "沒有"}；起跌策略：${okDn.length ? okDn.join("、") : "沒有"}。`);
+  const nearUp = res.filter(x => !x.ok && x.s.dir === "up" && x.fail && x.fail.gap != null && x.fail.gap < 0.3)
+    .map(x => `${x.s.name}卡在「${x.fail.label || x.fail.stage}」（實際 ${x.fail.actual ?? "—"}，需 ${x.fail.need ?? "—"}）`);
+  if (nearUp.length) L.push(`差一點符合：${nearUp.slice(0, 4).join("；")}。`);
+  if (!live && S && !S.view) {
+    const st = i.status === "NEAR" ? `接近，卡在「${i.miss?.label || i.miss?.stage || ""}」` : i.status === "LOOKUP" || !i.status ? "不在這個策略的清單" : (S.statuses?.[i.status] || i.status);
+    if (i.entry != null) L.push(`我目前在看「${S.name}」：狀態 ${st}；${S.dir === "down" ? "參考價" : "進場價"} ${i.entry}、停損 ${i.stop}（風險 ${aiN(i.risk)}%）。`);
+  } else if (i.entry != null && i.stop != null) L.push(`程式算的參考進場 ${i.entry}、停損 ${i.stop}（風險 ${aiN(i.risk)}%）。`);
+  const pk = PICKS[i.code];
+  if (pk) L.push(`入選今日精選（分數 ${aiN(pk.score)}）：理由 ${(pk.why || []).join("、") || "—"}${(pk.warn || []).length ? "；注意 " + pk.warn.join("、") : ""}。`);
+  const sig = (j?.sig || []).slice(-8);
+  if (sig.length && last) {
+    const idx = Object.fromEntries(bars.map((b, k) => [b[0], k]));
+    L.push("過去出現的策略訊號（預設參數回放，至今漲跌）：" + sig.map(([d, id]) => {
+      const k = idx[d], r = k != null && k < bars.length - 1 ? last[4] / bars[k][4] - 1 : null;
+      return `${d} ${NAME(id)}${r == null ? "" : " " + aiP(r)}`;
+    }).join("；") + "。");
+  }
+
+  // ---- 籌碼 ----
+  sec("籌碼");
+  const t = j?.insti;
+  if (t?.dates?.length) {
+    L.push(`近 ${t.dates.length} 個交易日法人買賣超（張，日期 外資 投信 自營商）：`);
+    t.dates.forEach((d, k) => L.push(`${d} ${aiS(t.foreign?.[k])} ${aiS(t.trust?.[k])} ${aiS(t.dealer?.[k])}`));
+    const sm = a => (a || []).reduce((s, x) => s + (x || 0), 0);
+    L.push(`合計：外資 ${aiS(sm(t.foreign))}、投信 ${aiS(sm(t.trust))}、自營商 ${aiS(sm(t.dealer))}。`);
+  }
+  L.push(`${aiDays(m.trust_days, "投信")}、${aiDays(m.foreign_days, "外資")}` +
+    (m.trust5_pct != null ? `；投信近 5 日平均買超占 20 日均量 ${aiP(m.trust5_pct, 2)}` : "") + "。");
+  const md = m._margin_date || current?.tw_data?.margin_date?.[m.market];
+  L.push(m.margin_chg != null ? `融資${md ? `（${md}）` : ""}增減 ${aiS(m.margin_chg)} 張` + (m.margin_pct != null ? `（${aiP(m.margin_pct)}）` : "") + (m.margin_hot ? "，程式判定融資暴增" : "") + "。" : "融資：沒有資料。");
+  const alerts = [];
+  if (m.gap != null && Math.abs(m.gap) >= 0.001) alerts.push(`今天開盤跳空 ${aiP(m.gap)}`);
+  if (m.lu) alerts.push(m.lu >= 2 ? `連 ${m.lu} 根漲停` : "今天漲停");
+  else if (m.lu_prev) alerts.push("昨天漲停");
+  if (m.nochase) alerts.push(`程式的不追價線 ${aiN(m.nochase)}`);
+  if (m.lag_of) alerts.push(`程式判定為「${m.lag_of}」族群的落後股（同族群已多檔大漲）`);
+  if (alerts.length) L.push(alerts.join("；") + "。");
+
+  // ---- 基本面 ----
+  sec("基本面");
+  const F = j?.fund;
+  const ym = s => /^\d{5}$/.test(s) ? `${s.slice(0, 3)}年${+s.slice(3)}月` : s;
+  if (F?.rev?.some(r => r[1] != null)) {
+    L.push("月營收（民國年月：營收億元，年增，月增）：" + F.rev.map(r => `${ym(r[0])} ${r[1] == null ? "—" : aiN(r[1] / 1e5, 2)}，${aiPr(r[2])}，${aiPr(r[3])}`).join("；") + "。");
+  } else if (m.rev_yoy != null) L.push(`最新月營收年增 ${aiPr(m.rev_yoy)}、月增 ${aiPr(m.rev_mom)}。`);
+  if (m.rev_cum_yoy != null) L.push(`今年累計營收年增 ${aiPr(m.rev_cum_yoy)}。`);
+  if (F?.eps?.some(e => e[1] != null)) {
+    const ok = F.eps.filter(e => e[1] != null);
+    L.push("單季 EPS（元）：" + F.eps.map(e => `${e[0]} ${aiN(e[1])}`).join("、") + (ok.length === 4 ? `，近 4 季合計 ${aiN(ok.reduce((s, e) => s + e[1], 0))}` : "") + "。");
+  } else if (m.eps != null) L.push(`EPS（${m.eps_q || "最新"}，年初累計）${aiN(m.eps)} 元。`);
+  if (!F && m.rev_yoy == null && m.eps == null) L.push("沒有資料。");
+
+  // ---- 類股與大盤 ----
+  const groups = (current?.sectors || []).filter(g => (g.codes || []).includes(i.code));
+  const rot = Object.fromEntries((current?.rotation?.groups || []).map(g => [g.name, g]));
+  if (groups.length) {
+    sec("所屬類股（成員等權）");
+    for (const g of groups.slice(0, 5)) {
+      const r = rot[g.name], q = r ? QUAD[quadOf(r.rr.at(-1), r.rm.at(-1))]?.[0] : null;
+      L.push(`${g.name}（${g.kind}，${g.n} 檔）：當日 ${aiP(g.chg)}、近 5 日 ${aiP(g.ret5)}、20 日 ${aiP(g.ret20)}、60 日 ${aiP(g.ret60)}；站上 20 日線比例 ${aiU(g.breadth20, 0)}；` +
+        `成交值放大倍數 ${aiN(g.flow)}${q ? `；輪動象限「${q}」` : ""}${g.trust_lots != null ? `；成員法人當日合計 外資 ${aiS(g.foreign_lots)}、投信 ${aiS(g.trust_lots)} 張` : ""}。`);
+    }
+  }
+  const mkt = current?.market;
+  if (mkt && Object.keys(mkt).length) {
+    sec("大盤");
+    for (const [n, x] of Object.entries(mkt)) L.push(`${n}（${x.date || ""}）：${aiN(x.close)}，當日 ${aiP(x.chg, 2)}，離 20 日線 ${aiP(x.d_ma20)}、50 日線 ${aiP(x.d_ma50)}、200 日線 ${aiP(x.d_ma200)}。`);
+  }
+  if (live?.notes?.length) L.push("", "資料備註：" + live.notes.join("；"));
+
+  // ---- 要問的事 ----
+  L.push("", "【請你回答】",
+    "請用繁體中文，從技術面、籌碼面、基本面分析這檔股票：",
+    "1. 現在的趨勢和位置（多頭、盤整或空頭；相對均線和 52 週高低點）。",
+    "2. 型態和量價：是不是在盤整、準備突破或正在轉弱？量能配合嗎？",
+    "3. 法人和融資的籌碼有沒有支持股價？",
+    "4. 營收和 EPS 的趨勢，以及和股價表現是否一致。",
+    "5. 類股和大盤環境是順風還是逆風。",
+    "6. 我的策略訊號可信度如何？最大的風險是什麼？",
+    "7. 具體操作想法：進場條件、停損位置、第一目標價，以及出現什麼情況代表看錯。",
+    "如果你能上網，請補查這檔最近的新聞、法說會或重大訊息，並註明日期。資料若有缺漏或互相矛盾，請直接指出。",
+    "最後用一句話給結論（偏多、觀望或偏空），並提醒這不是投資建議。");
+  return L.join("\n");
+}
+
+// 複製: 先用 Clipboard API，不行就用舊方法 (iOS 要選取範圍)
+function aiCopySync(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+  document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand("copy"); } catch {}
+  ta.remove(); return ok;
+}
+async function aiCopy(text) {
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  return aiCopySync(text);
+}
+// claude.ai 網頁: 提問短才放進網址 (網址太長會被拒絕)；桌面 App 官方支援 claude://claude.ai/new?q= (約 14,000 字內)
+function aiUrl(text, mode) {
+  const q = encodeURIComponent(text);
+  if (mode === "app") return "claude://claude.ai/new?q=" + encodeURIComponent(text.slice(0, 13000));
+  return q.length <= 12000 ? "https://claude.ai/new?q=" + q : "https://claude.ai/new";
+}
+function aiToast(html, ms = 9000) {
+  let el = $("#aiToast");
+  if (!el) { el = document.createElement("div"); el.id = "aiToast"; document.body.appendChild(el); }
+  el.innerHTML = html; el.classList.add("on");
+  clearTimeout(aiToast.t); aiToast.t = setTimeout(() => el.classList.remove("on"), ms);
+  el.querySelector("[data-ai-view]")?.addEventListener("click", e => { e.preventDefault(); el.classList.remove("on"); aiDialog(); });
+}
+function aiGo(text, mode) {
+  // 複製和開新分頁都要在按下去的當下做，不然會被瀏覽器擋
+  const copying = aiCopy(text);
+  if (mode !== "none") {
+    const url = aiUrl(text, mode);
+    if (mode === "app") location.href = url; else window.open(url, "_blank", "noopener");
+  }
+  copying.then(ok => aiToast(ok
+    ? `已複製 ${esc(aiCtx?.i?.code || "")} 的分析提問（${text.length.toLocaleString()} 字）。${mode === "none" ? "到 Claude 對話框貼上就好。" : "Claude 開好後，對話框若是空的，貼上（Ctrl/⌘+V，手機長按貼上）再送出。"}　<a href="#" data-ai-view>看內容</a>`
+    : `沒辦法自動複製（瀏覽器不允許）。<a href="#" data-ai-view>打開提問內容</a>手動複製。`));
+}
+function aiDialog() {
+  if (!aiCtx) return;
+  let d = $("#aiDlg");
+  if (!d) {
+    d = document.createElement("div"); d.id = "aiDlg";
+    d.innerHTML = `<div class="box"><div class="bar"><b id="aiDlgT"></b><span class="grow"></span><button id="aiClose" title="關閉">✕</button></div>
+      <div class="sub" style="margin:4px 0 6px">這段會貼給 Claude。可以先在最後加上你自己想問的。</div>
+      <textarea id="aiTxt" spellcheck="false"></textarea>
+      <div class="bar" style="margin-top:8px"><label>按「股票分析」時 <select id="aiMode">${AI_OPEN.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>
+        <span class="grow"></span><button id="aiCopyOnly">只複製</button><button id="aiGoBtn" class="primary">複製並開啟 Claude</button></div></div>`;
+    document.body.appendChild(d);
+    d.onclick = e => { if (e.target === d) d.classList.remove("on"); };
+    $("#aiClose").onclick = () => d.classList.remove("on");
+    $("#aiMode").onchange = e => store.set("bo_ai_open", e.target.value);
+    $("#aiCopyOnly").onclick = () => aiGo($("#aiTxt").value, "none");
+    $("#aiGoBtn").onclick = () => { const m = aiOpenMode(); aiGo($("#aiTxt").value, m === "none" ? "web" : m); d.classList.remove("on"); };
+  }
+  $("#aiDlgT").textContent = `${aiCtx.i.code} ${aiCtx.i.name || ""} 分析提問`;
+  $("#aiTxt").value = aiPrompt(aiCtx);
+  $("#aiMode").value = aiOpenMode();
+  d.classList.add("on");
+}
+$("#aiBtn").onclick = e => {
+  if (!aiCtx) return;
+  if (e.shiftKey || e.altKey) return aiDialog();          // Shift/Alt + 點 = 先看內容
+  let text;
+  try { text = aiPrompt(aiCtx); } catch (err) { console.error(err); aiToast(`整理資料時出錯：${esc(err.message)}`); return; }
+  aiGo(text, aiOpenMode());
+};
+$("#aiMore").onclick = () => aiDialog();
 init();
 </script>
 <script src="live.js"></script>
