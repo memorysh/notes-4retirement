@@ -7,6 +7,7 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
   docs/data/history/YYYYMMDD.json  每日結果存檔
   docs/data/index.json             可選日期清單
   docs/data/fundamentals.json      近幾個月營收、近幾季財報 EPS (每天併入最新一期，缺的從觀測站補)
+  docs/data/outcomes.json          訊號成效: 3 年歷史訊號觸發後 5/10/20 日報酬、停損、2R、大盤、分級 (scanner/outcomes.py)
   charts 分支 <code>.json          近 1 年日K、近 3 年週K + 均線、法人、營收/EPS (每天覆蓋)
 
 環境變數:
@@ -32,6 +33,7 @@ import replay  # noqa: E402
 import notify  # noqa: E402
 import picks  # noqa: E402
 import alerts  # noqa: E402
+import outcomes  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA = os.path.join(ROOT, "docs", "data")
@@ -106,19 +108,25 @@ def chart_json(df: pd.DataFrame, sig: list | None = None, insti: dict | None = N
     }
 
 
+INDEX_CLOSE: dict[str, pd.Series] = {}   # market_index() 順便留下指數收盤序列，給訊號成效算每天的大盤多空
+
+
 def market_index(data: dict | None = None, uni: pd.DataFrame | None = None) -> dict:
     """加權指數 ^TWII、櫃買指數 ^TWOII 的位置 (相對 20/50/200 日線)。失敗回傳 {}，不影響掃描。"""
     out = {}
+    INDEX_CLOSE.clear()
     try:
         if os.getenv("SKIP_TW_DATA") == "1":
             raise RuntimeError("測試模式略過下載")
         import yfinance as yf
-        raw = yf.download(["^TWII", "^TWOII"], period="1y", group_by="ticker", auto_adjust=True, progress=False)
+        raw = yf.download(["^TWII", "^TWOII"], period="5y", group_by="ticker", auto_adjust=True, progress=False)
         for sym, name in (("^TWII", "加權"), ("^TWOII", "櫃買")):
             try:
                 c = raw[sym]["Close"].dropna()
                 if len(c) < 60:
                     continue
+                INDEX_CLOSE[name] = c
+                c = c.iloc[-260:]      # 卡片上的數字和以前一樣只看近 1 年
                 ma = lambda n, k=0: float(c.iloc[len(c) - n - k:len(c) - k].mean())  # noqa: E731
                 last = float(c.iloc[-1])
                 out[name] = {
@@ -136,8 +144,10 @@ def market_index(data: dict | None = None, uni: pd.DataFrame | None = None) -> d
     if "櫃買" not in out and data and uni is not None:
         try:
             codes = [c for c in uni.loc[uni["market"] == "TWO", "code"] if c in data]
-            ref = max(data.values(), key=len).index[-260:]
-            ret = pd.DataFrame({c: data[c]["Close"] for c in codes}).reindex(ref).pct_change(fill_method=None).clip(-0.11, 0.11)
+            full = max(data.values(), key=len).index
+            ret = pd.DataFrame({c: data[c]["Close"] for c in codes}).reindex(full).pct_change(fill_method=None).clip(-0.11, 0.11)
+            INDEX_CLOSE["櫃買(等權)"] = 100 * (1 + ret.mean(axis=1, skipna=True).fillna(0)).cumprod()
+            ret = ret.iloc[-260:]
             c = 100 * (1 + ret.mean(axis=1, skipna=True).fillna(0)).cumprod()
             ma = lambda n, k=0: float(c.iloc[len(c) - n - k:len(c) - k].mean())  # noqa: E731
             last = float(c.iloc[-1])
@@ -253,6 +263,7 @@ def main() -> int:
         margin, margin_date = {}, {}
         tw_data.STATUS.update(institutional="略過", revenue="略過", eps="略過", fund="略過", margin="略過")
     acfg = alerts.cfg_of(cfg)
+    ocfg = outcomes.cfg_of(cfg)
     for m in stocks:
         it = insti.get(m["code"])
         shares20 = m["turnover20"] / m["close"] if m["close"] else 0      # 20 日均量 (股)
@@ -276,6 +287,13 @@ def main() -> int:
         except Exception:  # noqa: BLE001  個股資料異常時不影響整體掃描
             m.update(gap=None, lu=0, lu_prev=False, nochase=None)
         m["lag_of"] = None
+        # 第一目標用的前波高低點、放量突破、A/B/C 分級 (scanner/outcomes.py)
+        try:
+            m.update(outcomes.stock_extra(data[m["code"]], ocfg))
+        except Exception:  # noqa: BLE001
+            m.update(d_hi20=None, res=[], sup=[])
+        m["grade"] = outcomes.grade(m, outcomes.insti_ok(m["trust_days"], m["foreign_days"], ocfg["grade"]["insti_days"]),
+                                    ocfg["grade"])
         rv = rev.get(m["code"], {})
         m["rev_yoy"], m["rev_mom"] = rv.get("rev_yoy"), rv.get("rev_mom")
         m["rev_cum_yoy"] = rv.get("rev_cum_yoy")                          # 今年累計營收年增 %
@@ -303,7 +321,7 @@ def main() -> int:
     if os.getenv("SKIP_REPLAY") != "1":
         try:
             t0 = dt.datetime.now()
-            rp = replay.replay_all(data, asdict(p))
+            rp = replay.replay_all(data, asdict(p), events=None if os.getenv("SKIP_OUTCOMES") == "1" else ocfg)
             n = sum(len(v) for v in rp["signals"].values())
             first = min((x[0] for v in rp["signals"].values() for x in v), default=None)
             replay_info = {"ok": True, "signals": n, "stocks": len(rp["signals"]),
@@ -313,6 +331,28 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             replay_info = {"ok": False, "error": str(e)[:200]}
             print(f"::warning::歷史回放失敗: {e}", flush=True)
+
+    # --- 訊號成效: 每筆歷史訊號之後 5/10/20 日的表現、2R、大盤、分級 (best-effort，寫到 docs/data/outcomes.json) ---
+    market = market_index(data, uni)
+    outcome_info = {"ok": False}
+    if rp.get("events"):
+        try:
+            names = {m["code"]: [m["name"], m["industry"]] for m in stocks}
+            oc = outcomes.finalize(rp.pop("events"), data, INDEX_CLOSE, ocfg, names, insti, dates)
+            oc["index"] = list(INDEX_CLOSE)
+            write_json(os.path.join(DATA, "outcomes.json"), oc)
+            s_all = oc["summary"]["periods"]["all"]
+            outcome_info = {"ok": True, "n": oc["summary"]["n"], "from": oc["summary"]["from"], "regime": oc["regime_today"]}
+            up, dn = s_all.get("_up", {}).get("all") or {}, s_all.get("_down", {}).get("all") or {}
+            pct = lambda v: "—" if v is None else f"{v * 100:.0f}%"  # noqa: E731
+            print(f"  訊號成效 {outcome_info['n']} 筆 ({outcome_info['from']} 起)：起漲 20 日勝率 {pct(up.get('win20'))}、"
+                  f"停損率 {pct(up.get('stop'))}；起跌 20 日勝率 {pct(dn.get('win20'))}；"
+                  f"今天大盤 {({'bull': '多頭', 'neutral': '盤整', 'bear': '空頭'}).get(outcome_info['regime'], '—')}；指數 {oc['index']}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            outcome_info = {"ok": False, "error": str(e)[:200]}
+            print(f"::warning::訊號成效計算失敗: {e}", flush=True)
+    elif replay_info.get("ok"):
+        print("::warning::訊號成效沒有資料 (歷史回放沒有產生事件)", flush=True)
 
     # --- 類股輪動 (相對強弱輪動圖、廣度、成交值占比、訊號數近 20 日走勢；best-effort) ---
     try:
@@ -338,7 +378,9 @@ def main() -> int:
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
-        "market": market_index(data, uni),
+        "market": market,
+        "outcomes": outcome_info,
+        "outcome_cfg": {"rr_min": ocfg["rr_min"], "min_gap": ocfg["min_gap"], "grade": ocfg["grade"]},
         "sectors": sector_list,
         "sector_dates": sectors.sector_dates(data),
         "rotation": rotation,

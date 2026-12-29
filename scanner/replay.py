@@ -247,12 +247,17 @@ def dedup(flags: pd.Series, days: int = DEDUP_DAYS) -> pd.Series:
 
 
 def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] | None = None,
-               base_max: int = 40, prior_lookback: int = 63) -> dict:
-    """回傳 {code: [(date, strategy, status), ...]}（已去重），以及 today: {strategy: [codes]}（未去重，供網頁比對）。"""
+               base_max: int = 40, prior_lookback: int = 63, events: dict | None = None) -> dict:
+    """回傳 {code: [(date, strategy, status), ...]}（已去重），以及 today: {strategy: [codes]}（未去重，供網頁比對）。
+    events = outcomes 的設定 (outcomes.cfg_of) 時，另外回傳 events: 每個去重訊號的進場/停損/目標與後續 5/10/20 日表現。"""
     rs_all = rs_frame(data)
     sigs: dict[str, list] = {}
+    evs: list[dict] = []
     today: dict[str, list] = {k: [] for k in STRATEGY_DIR}
     last_day = max(d.index[-1] for d in data.values())
+    if events is not None:
+        import outcomes
+        vm = {"qm": float(qm_params.get("vol_mult", 1.5)), "minervini": DEFAULTS["minervini"]["vol_mult"]}
     for code in (codes or list(data)):
         df = data[code]
         if len(df) < 130:
@@ -261,6 +266,7 @@ def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] 
         rs = rs_all[code].reindex(df.index) if code in rs_all.columns else pd.Series(np.nan, index=df.index)
         flags = strategy_signals(s, rs, qm_params)
         rows = []
+        so = outcomes.Stock(df, events) if events is not None else None
         for sid in STRATEGY_DIR:
             f = flags[sid].fillna(False).astype(bool)
             if df.index[-1] == last_day and bool(f.iloc[-1]):
@@ -270,6 +276,17 @@ def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] 
             for t in np.flatnonzero(d.values):
                 st = ("TRIGGERED" if bool(trig.iloc[t]) else "WATCH") if trig is not None else ("UP" if STRATEGY_DIR[sid] == "up" else "DOWN")
                 rows.append((df.index[t], sid, st))
+                if so is not None:
+                    try:
+                        srow = {k: (None if pd.isna(v) else v) for k, v in s.iloc[t].items()}
+                        ev = so.event(t, sid, st, STRATEGY_DIR[sid] == "up", srow, rs.iloc[t], vm.get(sid, 1.5))
+                        ev["code"] = code
+                        evs.append(ev)
+                    except Exception:  # noqa: BLE001  單一訊號算不出來就略過，不影響回放
+                        pass
         if rows:
             sigs[code] = sorted(rows)
-    return {"signals": sigs, "today": today, "last_day": last_day}
+    out = {"signals": sigs, "today": today, "last_day": last_day}
+    if events is not None:
+        out["events"] = evs
+    return out
