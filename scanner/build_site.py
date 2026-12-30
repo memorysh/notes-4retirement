@@ -16,6 +16,8 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
 """
 from __future__ import annotations
 
+__version__ = "2026.12.31a"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
+
 import datetime as dt
 import json
 import os
@@ -211,7 +213,18 @@ def rs_dist(data: dict) -> dict:
     return out
 
 
+MODULES = {"build_site": sys.modules[__name__], "breakout_scanner": bs, "tw_data": tw_data, "sectors": sectors,
+           "replay": replay, "notify": notify, "picks": picks, "alerts": alerts, "outcomes": outcomes}
+
+
+def versions() -> dict:
+    """各個 .py 的版號；還沒標版號的檔顯示 —。"""
+    return {k: getattr(m, "__version__", "—") for k, m in MODULES.items()}
+
+
 def main() -> int:
+    ver = versions()
+    print(f"程式版本 {__version__}（" + "、".join(f"{k} {v}" for k, v in ver.items() if k != "build_site") + "）", flush=True)
     p, cfg = load_params()
     now = dt.datetime.now(TZ)
 
@@ -407,6 +420,7 @@ def main() -> int:
     payload = {
         "date": last_bar.isoformat(),
         "generated_at": now.strftime("%Y-%m-%d %H:%M"),
+        "version": __version__, "versions": ver,
         "universe": len(uni), "valid": len(data),
         "params": asdict(p),
         "funnel": funnel,
