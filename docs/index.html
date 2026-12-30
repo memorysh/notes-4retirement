@@ -1595,6 +1595,7 @@ async function loadDay(file) {
   }));
   stocks = j.stocks && j.stock_cols ? j.stocks.map(a => Object.fromEntries(j.stock_cols.map((c, i) => [c, a[i]]))) : [];
   const dq = j.data_quality, tw = j.tw_data;
+  if (typeof showVersion === "function") showVersion(j);
   $("#meta").textContent = `資料日 ${j.date}・產生於 ${j.generated_at}・掃描 ${j.valid} 檔` +
     (dq && (dq.fixed_bars || dq.dropped_bars) ? `・修正壞K棒 ${dq.fixed_bars + dq.dropped_bars} 根` : "") +
     (tw ? `・法人 ${tw.institutional}・營收 ${tw.revenue}${tw.rev_month ? "（" + tw.rev_month + "）" : ""}` : "") +
@@ -2418,6 +2419,17 @@ init();
 <script>
 // 可安裝成手機 App (PWA)
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(e => console.log("SW", e)));
+</script>
+<div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
+<script>
+// 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
+const PAGE_VERSION = "2026.12.31a";
+function showVersion(j) {
+  const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
+  document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +
+    (others.length ? "・" + others.map(([k, x]) => `${k} ${x}`).join("・") : "");
+}
+showVersion(null);
 </script>
 </body>
 </html>
