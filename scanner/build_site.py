@@ -8,6 +8,7 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
   docs/data/index.json             可選日期清單
   docs/data/fundamentals.json      近幾個月營收、近幾季財報 EPS (每天併入最新一期，缺的從觀測站補)
   docs/data/outcomes.json          訊號成效: 3 年歷史訊號觸發後 5/10/20 日報酬、停損、2R、大盤、分級 (scanner/outcomes.py)
+  docs/data/outcome_events.csv.gz  訊號成效的逐筆明細 (每筆訊號一行，給組合分析用；沒有這個檔或星期五才更新)
   charts 分支 <code>.json          近 1 年日K、近 3 年週K + 均線、法人、營收/EPS (每天覆蓋)
 
 環境變數:
@@ -158,6 +159,35 @@ def market_index(data: dict | None = None, uni: pd.DataFrame | None = None) -> d
             print(f"  [index] 櫃買等權備援失敗: {e}", flush=True)
     print(f"  大盤指數: {list(out)}", flush=True)
     return out
+
+
+EVENT_COLS = ["date", "code", "sid", "st", "up", "grade", "reg", "entry", "stop", "risk", "target", "rr",
+              "d_ma20", "d_ma50", "d_ma200", "vol_x50", "d_hi20", "rs", "nf", "r5", "r10", "r20",
+              "mfe", "mae", "exit", "sd", "td", "tgt", "rm"]
+
+
+def write_events(path: str, events: list[dict], last_date: str) -> None:
+    """訊號成效逐筆明細 → gzip CSV。檔案約 1～2 MB，為了不讓 repo 每天長大，只在沒有這個檔或星期五才重寫。"""
+    try:
+        weekday = dt.date.fromisoformat(last_date).weekday()
+        if os.path.exists(path) and weekday != 4 and os.getenv("EVENTS_EXPORT") != "1":
+            print(f"  訊號逐筆明細：今天不更新 (每週五更新，現有 {os.path.getsize(path) // 1024} KB)", flush=True)
+            return
+        df = pd.DataFrame([{k: e.get(k) for k in EVENT_COLS} for e in events], columns=EVENT_COLS)
+        df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+        df.loc[~df["up"].astype(bool), "grade"] = None
+        df["up"] = df["up"].astype(bool).astype(int)
+        df.sort_values(["date", "code", "sid"], inplace=True)
+        tmp = path + ".tmp"
+        # mtime=0 讓內容沒變時檔案也一樣，git 就不會多一個版本
+        import gzip
+        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+            gz.write(df.to_csv(index=False, float_format="%.6g").encode("utf-8"))
+        os.replace(tmp, path)
+        print(f"  訊號逐筆明細 {len(df)} 筆 ({df['date'].min()}～{df['date'].max()})，"
+              f"{os.path.getsize(path) // 1024} KB → docs/data/outcome_events.csv.gz", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::訊號逐筆明細寫入失敗: {e}", flush=True)
 
 
 def write_json(path: str, obj) -> None:
@@ -338,9 +368,11 @@ def main() -> int:
     if rp.get("events"):
         try:
             names = {m["code"]: [m["name"], m["industry"]] for m in stocks}
-            oc = outcomes.finalize(rp.pop("events"), data, INDEX_CLOSE, ocfg, names, insti, dates)
+            evs = rp.pop("events")
+            oc = outcomes.finalize(evs, data, INDEX_CLOSE, ocfg, names, insti, dates)
             oc["index"] = list(INDEX_CLOSE)
             write_json(os.path.join(DATA, "outcomes.json"), oc)
+            write_events(os.path.join(DATA, "outcome_events.csv.gz"), evs, oc["date"])
             s_all = oc["summary"]["periods"]["all"]
             outcome_info = {"ok": True, "n": oc["summary"]["n"], "from": oc["summary"]["from"], "regime": oc["regime_today"]}
             up, dn = s_all.get("_up", {}).get("all") or {}, s_all.get("_down", {}).get("all") or {}
