@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+__version__ = "2026.12.31b"
+
 import numpy as np
 import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view as swv
@@ -21,6 +23,7 @@ DEFAULTS = {
     "burst": dict(min_chg=0.04, max_range=0.035, vol_mult=1.2),
     "squeeze": dict(min_days=5, min_mom=0.0, min_chg=0.0),
     "maconv": dict(max_spread=0.03, min_body=0.03, vol_mult=2.0),
+    "ignite": dict(max_days=60, hold_v=2.5, min_days=5, trig_vm=2.0, trig_ret=0.03),
     "wein_down": dict(max_ext=0.1, max_base=0.45, max_slope=0.0, prev_flat=-0.03, vol_mult=1.0),
     "min_fail": dict(was_up=0.5, max_below=0.08, max_days=5, max_slope=0.0, vol_mult=1.0),
     "parabolic": dict(min_runup=0.5, first_only=1),
@@ -28,7 +31,7 @@ DEFAULTS = {
 }
 LIQ = dict(min_price=10.0, min_turnover=5e7)
 STRATEGY_DIR = {"qm": "up", "minervini": "up", "wein_up": "up", "pocket": "up", "burst": "up", "squeeze": "up",
-                "maconv": "up", "wein_down": "down", "min_fail": "down", "parabolic": "down", "tw_down": "down"}
+                "maconv": "up", "ignite": "up", "wein_down": "down", "min_fail": "down", "parabolic": "down", "tw_down": "down"}
 DEDUP_DAYS = 5          # 同一檔同一策略，5 個交易日內重複出現只算第一次
 
 
@@ -163,6 +166,11 @@ def stock_series(df: pd.DataFrame, base_max: int = 40, prior_lookback: int = 63)
     ok64 = np.arange(n) >= 63
     out["death_cross"] = ((ma[5] < ma[20]) & (ma[5].shift(3) >= ma[20].shift(3))).where(ok64)
     out["break_low20"] = (c < l.shift(1).rolling(20).min()).where(ok64)
+    import breakout_scanner as bs   # 爆量守住再突破: 逐日狀態機，和 extra_metrics 共用同一個函式
+    it = bs.ignite_track(h.values, l.values, c.values, v.values)
+    for k in ("ign_days", "ign_low", "ign_hi", "ign_hold_vx", "ign_vx"):
+        out[k] = it[k]
+    out["ign_trig"] = it["ign_trig"]
     return out
 
 
@@ -223,6 +231,11 @@ def strategy_signals(s: pd.DataFrame, rs: pd.Series, qm: dict) -> dict[str, pd.S
     c = D["maconv"]
     out["maconv"] = (liq & (g("ma_spread_prev") <= c["max_spread"]) & b("above_all_ma")
                      & (g("body") >= c["min_body"]) & (g("vol_x20") >= c["vol_mult"]))
+    c = D["ignite"]   # 觀察 = 點火後守住且守住期量能夠；觸發 = 帶量收過點火後高點。成效只算觸發那天
+    out["ignite"] = (liq & g("ign_days").notna() & (g("ign_days") <= c["max_days"]) & (g("ign_hold_vx") >= c["hold_v"]))
+    out["_ignite_trig"] = (out["ignite"] & (g("ign_days") >= c["min_days"]) & (g("close") > g("ign_hi"))
+                           & (g("ign_vx") >= c["trig_vm"]) & (g("chg") >= c["trig_ret"]))
+    out["_ignite_event"] = out["_ignite_trig"]
     c = D["wein_down"]
     out["wein_down"] = (liq & (g("chg") < 0) & (g("d_rng100_lo") <= 0) & (g("d_rng100_lo") >= -c["max_ext"])
                         & (g("rng100_depth") <= c["max_base"]) & (g("ma150_slope") <= c["max_slope"])
@@ -271,7 +284,8 @@ def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] 
             f = flags[sid].fillna(False).astype(bool)
             if df.index[-1] == last_day and bool(f.iloc[-1]):
                 today[sid].append(code)
-            d = dedup(f)
+            ev_f = flags.get(f"_{sid}_event")       # 有 _event 的策略 (ignite) 只把觸發那天當訊號，觀察期不算
+            d = dedup(f if ev_f is None else ev_f.fillna(False).astype(bool))
             trig = flags.get(f"_{sid}_trig")
             for t in np.flatnonzero(d.values):
                 st = ("TRIGGERED" if bool(trig.iloc[t]) else "WATCH") if trig is not None else ("UP" if STRATEGY_DIR[sid] == "up" else "DOWN")

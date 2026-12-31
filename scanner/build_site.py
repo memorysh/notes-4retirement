@@ -16,7 +16,7 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31a"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
+__version__ = "2026.12.31c"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
 
 import datetime as dt
 import json
@@ -61,7 +61,27 @@ def load_params() -> tuple[bs.Params, dict]:
 
 
 SIG_SHORT = {"qm": "卡", "minervini": "M", "wein_up": "W↑", "pocket": "口", "burst": "爆", "squeeze": "擠",
-             "maconv": "糾", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
+             "maconv": "糾", "ignite": "火", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
+
+
+COMBO_TDM = (16, 30)    # 組合標記: 台股常見起跌出現 16～30 個交易日後，同一檔出現 Minervini (3 年 413 筆，20 日勝率 55%、平均 +5.9%)
+
+
+def combo_marks(stocks: list[dict], signals: dict, data: dict, last_ts) -> None:
+    """在每檔加上 td_ago (最近一次台股常見起跌訊號是幾個交易日前，60 天內，否則 None) 與
+    combo_tdm (今天是 Minervini 新訊號，且 16～30 個交易日前出現過台股常見起跌)。訊號都是去重後的第一天。"""
+    lo, hi = COMBO_TDM
+    for m in stocks:
+        m["td_ago"], m["combo_tdm"] = None, False
+        rows, df = signals.get(m["code"]), data.get(m["code"])
+        if not rows or df is None or df.index[-1] != last_ts:
+            continue
+        idx, last = df.index, len(df.index) - 1
+        lags = sorted(last - int(idx.searchsorted(d)) for d, sid, _ in rows if sid == "tw_down" and d <= last_ts)
+        if lags and lags[0] <= 60:
+            m["td_ago"] = lags[0]
+        new_min = any(d == last_ts and sid == "minervini" for d, sid, _ in rows)
+        m["combo_tdm"] = bool(new_min and any(lo <= x <= hi for x in lags))
 
 
 def insti_json(it: dict | None, dates: list) -> dict | None:
@@ -374,6 +394,16 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             replay_info = {"ok": False, "error": str(e)[:200]}
             print(f"::warning::歷史回放失敗: {e}", flush=True)
+
+    # --- 跨天組合標記 (起跌 16～30 天後出現 Minervini)；放在 cols 之後補欄位 ---
+    try:
+        combo_marks(stocks, rp.get("signals", {}), data, pd.Timestamp(last_bar))
+        for k in ("td_ago", "combo_tdm"):
+            if k not in cols:
+                cols.append(k)
+        print(f"  組合標記 起跌後Minervini {sum(1 for m in stocks if m['combo_tdm'])} 檔", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::組合標記計算失敗: {e}", flush=True)
 
     # --- 訊號成效: 每筆歷史訊號之後 5/10/20 日的表現、2R、大盤、分級 (best-effort，寫到 docs/data/outcomes.json) ---
     market = market_index(data, uni)

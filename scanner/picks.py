@@ -7,12 +7,16 @@
 """
 from __future__ import annotations
 
+__version__ = "2026.12.31b"
+
 import math
 
 # 策略權重: 依 12/4～12/17 效益驗證 (樣本只有 10 個交易日，之後要重估)
-W_STRAT = {"wein_up": 3.0, "burst": 3.0, "minervini": 2.5, "pocket": 1.0, "squeeze": 1.0, "maconv": 1.0, "qm": 0.5}
+W_STRAT = {"wein_up": 3.0, "burst": 3.0, "minervini": 2.5, "pocket": 1.0, "squeeze": 1.0, "maconv": 1.0, "qm": 0.5,
+           "ignite": 1.0}   # 爆量守住再突破: 新策略，先給 1 分，等訊號成效累積再調
 NAME = {"qm": "卡馬吉", "minervini": "Minervini", "wein_up": "Weinstein起漲", "pocket": "口袋支點",
-        "burst": "Stockbee爆發", "squeeze": "TTM擠壓", "maconv": "均線糾結"}
+        "burst": "Stockbee爆發", "squeeze": "TTM擠壓", "maconv": "均線糾結",
+        "ignite": "爆量守住再突破"}
 DOWN = ("wein_down", "min_fail", "parabolic", "tw_down")
 QUAD = {"LEAD": "領先", "IMPR": "轉強", "WEAK": "轉弱", "LAG": "落後"}
 
@@ -142,7 +146,7 @@ def daily_picks(stocks: list[dict], today: dict, rotation: dict, cfg: dict | Non
     hits: dict[str, list[str]] = {}
     for sid, codes in (today or {}).items():
         for c in codes:
-            if c in by:
+            if c in by and notify.active(sid, by[c]):      # 爆量守住再突破只算觸發那天
                 hits.setdefault(c, []).append(sid)
     secs = sector_info(rotation)
     cand = []

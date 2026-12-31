@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+__version__ = "2026.12.31b"
+
 import html
 import math
 import os
@@ -18,11 +20,26 @@ import alerts
 _own, _, _repo = os.getenv("GITHUB_REPOSITORY", "memorysh/tw-breakout").partition("/")
 PAGE_URL = f"https://{_own.lower()}.github.io/{_repo}/"     # repo 改名後網址自動跟著變
 SHORT = {"qm": "卡馬吉", "minervini": "Minervini", "wein_up": "W起漲", "pocket": "口袋", "burst": "爆發",
-         "squeeze": "擠壓", "maconv": "均線糾結", "wein_down": "W起跌", "min_fail": "破50MA",
+         "squeeze": "擠壓", "maconv": "均線糾結", "ignite": "爆量守住", "wein_down": "W起跌", "min_fail": "破50MA",
          "parabolic": "拋物線轉弱", "tw_down": "台股起跌"}
-UP = ["qm", "minervini", "wein_up", "pocket", "maconv", "squeeze", "burst"]       # 多個策略同時成立時，停損照排前面的策略
+UP = ["qm", "minervini", "ignite", "wein_up", "pocket", "maconv", "squeeze", "burst"]       # 多個策略同時成立時，停損照排前面的策略
 DOWN = ["wein_down", "min_fail", "parabolic", "tw_down"]
 WEEK = "一二三四五六日"
+IGN_STOP_MAX = 0.08     # 爆量守住再突破: 停損 = 近 3 日低點，但最多離進場 8% (同網頁 ignitePlan)
+
+
+def ignite_trig(m: dict) -> bool:
+    """爆量守住再突破今天是否觸發 (預設門檻，同網頁)。只在觀察名單 (守住中) 的不推播。"""
+    import replay
+    P = replay.DEFAULTS["ignite"]
+    d, hi, vx, chg = (_f(m.get(k)) for k in ("ign_days", "ign_hi", "ign_vx", "chg"))
+    return (None not in (d, hi, vx, chg) and d >= P["min_days"] and m["close"] > hi
+            and vx >= P["trig_vm"] and chg >= P["trig_ret"])
+
+
+def active(sid: str, m: dict) -> bool:
+    """推播 / 今日精選要不要算這個訊號: 爆量守住再突破只算觸發那天，其他策略都算。"""
+    return sid != "ignite" or ignite_trig(m)
 
 
 def _f(x) -> float | None:
@@ -43,6 +60,11 @@ def plan(sid: str, m: dict, vol_mult: float) -> tuple[float, float, bool]:
         if trig or c > piv:
             return c, lo_t, True
         return piv * 1.001, _f(m.get("low3")) or lo_t, False
+    if sid == "ignite":
+        hi = _f(m.get("ign_hi"))
+        trig = hi is None or c > hi
+        entry = c if trig else hi * 1.001
+        return entry, max(_f(m.get("low3")) or lo_t, entry * (1 - IGN_STOP_MAX)), trig
     if sid == "wein_up":
         return c, min(lo_t, _f(m.get("rng100_hi")) or lo_t), True
     if sid == "wein_down":
@@ -126,7 +148,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
     hits: dict[str, list[str]] = {}
     for sid, codes in today.items():
         for c in codes:
-            if c in by:
+            if c in by and active(sid, by[c]):
                 hits.setdefault(c, []).append(sid)
 
     import datetime as _dt

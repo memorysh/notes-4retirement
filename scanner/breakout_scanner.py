@@ -30,6 +30,8 @@
 """
 from __future__ import annotations
 
+__version__ = "2026.12.31b"
+
 import argparse
 import datetime as dt
 import os
@@ -242,6 +244,68 @@ def metrics(df: pd.DataFrame, p: Params) -> dict | None:
     }
 
 
+# 爆量守住再突破 (ignite): 點火門檻固定在這裡，觸發門檻 (天數/量/漲幅/守住量) 在網頁可調
+IGN = dict(vol_mult=6.0, min_ret=0.05, base_rng=1.5, lookback=60, max_days=60,
+           min_days=5, trig_vm=2.0, trig_ret=0.03, hold_v=2.5)   # 後四個 = 預設觸發條件 (同 replay.DEFAULTS["ignite"])
+
+
+def ignite_track(h, l, c, v, P: dict | None = None) -> dict:
+    """逐日追蹤「爆量點火後守住」的型態，回傳每天的欄位 (numpy 陣列，沒有型態的日子是 NaN)。
+    點火日: 量 >= 前 60 日量中位數 vol_mult 倍、漲 >= min_ret、點火前 60 天最高/最低 <= base_rng。
+    守住: 點火後每天收盤都不低於點火日低點 (收破就作廢)；最多追 max_days 天。
+    觸發: 點火後 >= min_days 天，收盤 > 點火後最高價 (到昨天)，量 >= trig_vm 倍點火前基準量、漲 >= trig_ret，
+          且點火隔天到昨天的平均量 >= hold_v 倍基準量。觸發後這組型態結束 (用預設門檻判斷)。
+    同時有好幾組型態時，輸出今天觸發的那組，沒有就輸出最早的那組。
+    欄位: ign_days 點火後第幾天、ign_low 點火日低點、ign_hi 點火後最高價 (到昨天)、
+          ign_hold_vx 守住期均量 / 基準量 (點火隔天到昨天)、ign_vx 今日量 / 基準量、ign_trig 預設門檻是否觸發。"""
+    P = {**IGN, **(P or {})}
+    h, l, c, v = (np.asarray(x, dtype=float) for x in (h, l, c, v))
+    n, lb = len(c), int(P["lookback"])
+    keys = ("ign_days", "ign_low", "ign_hi", "ign_hold_vx", "ign_vx")
+    out = {k: np.full(n, np.nan) for k in keys}
+    out["ign_trig"] = np.zeros(n, dtype=bool)
+    act: list[dict] = []          # 進行中的型態 (依點火日排序)
+    vs_ = pd.Series(v)
+    med = vs_.rolling(lb, min_periods=lb).median().shift(1).values           # 前 60 天量中位數 (不含今天)
+    hi60 = pd.Series(h).rolling(lb, min_periods=lb).max().shift(1).values
+    lo60 = pd.Series(l).rolling(lb, min_periods=lb).min().shift(1).values
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rets = np.r_[np.nan, c[1:] / c[:-1] - 1]
+        ign = (med > 0) & (lo60 > 0) & (v >= P["vol_mult"] * med) & (rets >= P["min_ret"]) & (hi60 / lo60 <= P["base_rng"])
+    for t in range(n):
+        ret = rets[t]
+        if not act and not ign[t]:
+            continue
+        act = [a for a in act if c[t] >= a["lo"]]                     # 收破點火日低點 → 作廢
+        hit = None
+        for a in act:
+            days = t - a["ig"]
+            hv = a["vs"] / a["k"] / a["base"] if a["k"] else np.nan
+            if (days >= P["min_days"] and c[t] > a["hi"] and v[t] >= P["trig_vm"] * a["base"]
+                    and ret >= P["trig_ret"] and hv >= P["hold_v"]):
+                hit = a
+                break
+        show = hit or (act[0] if act else None)
+        if show is not None:
+            out["ign_days"][t] = t - show["ig"]
+            out["ign_low"][t] = show["lo"]
+            out["ign_hi"][t] = show["hi"]
+            out["ign_hold_vx"][t] = show["vs"] / show["k"] / show["base"] if show["k"] else np.nan
+            out["ign_vx"][t] = v[t] / show["base"]
+            out["ign_trig"][t] = hit is not None
+        if hit is not None:
+            act = []                                                   # 觸發 → 型態結束
+        else:
+            for a in act:
+                a["hi"] = max(a["hi"], h[t]); a["vs"] += v[t]; a["k"] += 1   # noqa: E702
+            act = [a for a in act if t + 1 - a["ig"] <= P["max_days"]]
+        if ign[t]:                                                     # 今天是點火日
+            act.append(dict(ig=t, lo=float(l[t]), base=float(med[t]), hi=float(h[t]), vs=0.0, k=0))
+    for k in ("ign_low", "ign_hi", "ign_hold_vx", "ign_vx"):
+        out[k] = np.round(out[k], 4)
+    return out
+
+
 def extra_metrics(df: pd.DataFrame) -> dict:
     """其他起漲/起跌策略用的指標 (只算數值不做篩選，門檻在網頁端)。
     資料不夠長的欄位給 None。比率一律相對收盤價或前值，方便跨股票比較。"""
@@ -346,6 +410,12 @@ def extra_metrics(df: pd.DataFrame) -> dict:
         out["break_low20"] = bool(close < float(l.iloc[-21:-1].min()))
     else:
         out["death_cross"] = out["break_low20"] = None
+    # --- 爆量守住再突破 (ignite_track 同時給 replay 用，兩邊一定一致) ---
+    it = ignite_track(h.values, l.values, c.values, v.values)
+    for k in ("ign_days", "ign_low", "ign_hi", "ign_hold_vx", "ign_vx"):
+        x = it[k][-1]
+        out[k] = None if not np.isfinite(x) else (int(x) if k == "ign_days" else float(x))
+    out["ign_trig"] = bool(it["ign_trig"][-1])
     return out
 
 
