@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31b"
+__version__ = "2026.12.31c"
 
 import numpy as np
 import pandas as pd

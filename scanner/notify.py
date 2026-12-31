@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31b"
+__version__ = "2026.12.31c"
 
 import html
 import math
@@ -183,7 +183,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
             # 卡馬吉/Minervini: 停損超過 1 個 ADR 就算太寬；其他策略停損本來就比較寬，超過 2 個 ADR 才標
             lim = adr * (1 if sids[0] in ("qm", "minervini") else 2)
             warn = " ⚠寬" if adr and abs(pct) > lim else ""
-            tag = "、".join(SHORT[s] for s in sids)
+            tag = "、".join(SHORT[s] for s in sids) + (" ★起跌後M" if m.get("combo_tdm") else "")
             out.append(f"{i}. <b>{c} {html.escape(str(m.get('name', '')))}</b>｜{tag}")
             verb = ("進" if trig else "突破") if up else "空"
             size = _size(entry, stop, acct, risk)
