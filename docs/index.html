@@ -389,7 +389,8 @@ const STRATS = [
   },
   {
     id: "minervini", name: "Minervini 趨勢樣板", dir: "up",
-    desc: "長線多頭排列（50>150>200 日均線、200 日線上揚）、離 52 週高點不遠，再找收斂後突破（VCP）。",
+    desc: "長線多頭排列（50>150>200 日均線、200 日線上揚）、離 52 週高點不遠，再找收斂後突破（VCP）。"
+      + "「起跌後天」= 幾個交易日前出現台股常見起跌；16～30 天且今天是新訊號會標 ★起跌後M（3 年回測勝率較高的組合）。",
     params: [["from_low", "離 52 週低點 ≥ %", "", 100, 0.3], ["from_high", "距 52 週高點 ≤ %", "", 100, 0.25],
       ["ma200_slope", "200日線 1個月漲幅 ≥ %", "0 = 只要上揚", 100, 0], P_RS(0.3),
       ["contraction", "收斂比 ≤", "近5日振幅/盤整前段", 1, 0.8], ["pivot_near", "距高點 ≤ %", "列入觀察", 100, 0.05],
@@ -402,7 +403,8 @@ const STRATS = [
     status: pivotStatus, plan: qmPlan,
     cols: [["from_52w_low", "離52週低%", m => m.from_52w_low, "pct0"], ["from_52w_high", "距52週高%", m => m.from_52w_high, "pct0"],
       ["d_ma50", "離50日線%", m => m.d_ma50, "pct"], ["ma200_slope", "200日線月漲%", m => m.ma200_slope, "pct"],
-      ["pivot", "盤整高點"], ["dist", "距高點%", m => m.dist, "pct0"], ["contraction", "收斂比"], ["vol_x", "今日量倍"]],
+      ["pivot", "盤整高點"], ["dist", "距高點%", m => m.dist, "pct0"], ["contraction", "收斂比"], ["vol_x", "今日量倍"],
+      ["td_ago", "起跌後天", m => m.td_ago, "int"]],
     lines: m => [["盤整高點", m.pivot, "#2563d9"]],
     statuses: {TRIGGERED: "突破", WATCH: "收斂中"},
   },
@@ -816,6 +818,8 @@ function alertList(m) {
     if (v != null && Math.abs(v) >= A.streak_min) out.push([`${n}連${Math.abs(v)}${v > 0 ? "買" : "賣"}`, v > 0 ? "up" : "down", `${n}連續 ${Math.abs(v)} 天${v > 0 ? "買超" : "賣超"}`]);
   }
   if (m.lag_of) out.push([`落後股`, "info", `${m.lag_of} 族群已有多檔大漲，這檔還沒跟上`]);
+  // 跨天組合 (scanner/build_site.py combo_marks): 起跌 16～30 個交易日後出現 Minervini 新訊號
+  if (m.combo_tdm) out.push(["★起跌後M", "up", `${m.td_ago ?? ""} 個交易日前出現台股常見起跌，今天出現 Minervini 新訊號；3 年回測 413 筆，20 日勝率 55%、平均 +5.9%（Minervini 單獨 50%、+4.4%）`]);
   return out;
 }
 const alertHtml = m => alertList(m).map(([t, c, tip]) => `<span class="tag ${c}" title="${esc(tip)}">${esc(t)}</span>`).join("");
@@ -2445,7 +2449,7 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 <div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
 <script>
 // 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
-const PAGE_VERSION = "2026.12.31b";
+const PAGE_VERSION = "2026.12.31c";
 function showVersion(j) {
   const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
   document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +
