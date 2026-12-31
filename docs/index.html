@@ -345,6 +345,12 @@ function firstTarget(m, entry, up) {
 const GRADE_TIP = {A: "A：站上 50、200 日線＋放量（≥1.5 倍 50 日均量）突破 20 日高點", B: "B：站上 50 日線＋RS 前 20%＋法人支持（投信或外資連買 ≥ 2 天）",
   C: "C：站上 20 日線但還在 50 日線下（早期反彈）", "-": "不符合 A／B／C"};
 const gradeHtml = g => g ? `<span class="grade ${g === "-" ? "" : g}" title="${esc(GRADE_TIP[g] || "")}（暫定門檻，見 📊 訊號成效的回測）">${g === "-" ? "—" : g}</span>` : "";
+// 爆量守住再突破: 停損 = 近 3 日低點，但最多離進場 8% (scanner/notify.py IGN_STOP_MAX)
+const IGN_STOP_MAX = 0.08;
+const ignitePlan = (m, st) => {
+  const trig = m.ign_hi == null || m.close > m.ign_hi, entry = trig ? m.close : m.ign_hi * 1.001;
+  return [entry, Math.max(m.low3 ?? m.low_today, entry * (1 - IGN_STOP_MAX))];
+};
 const qmPlan = (m, st) => (st === "TRIGGERED" || m.close > m.pivot) ? [m.close, m.low_today] : [m.pivot * 1.001, m.low3];
 
 // 卡馬吉 / Minervini 共用: 突破或接近高點且收斂
@@ -461,6 +467,22 @@ const STRATS = [
     status: () => "UP", plan: planLong,
     cols: [["ma_spread_prev", "均線差距%", m => m.ma_spread_prev, "pct0"], ["body", "實體%", m => m.body, "pct"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
     lines: () => [], statuses: {UP: "糾結突破"},
+  },
+  {
+    id: "ignite", name: "爆量守住再突破", dir: "up",
+    desc: "先有一天爆量長紅「點火」（量 ≥ 前 60 日中位數 6 倍、漲 ≥ 5%，之前 60 天高低差 ≤ 50%），之後收盤都守在點火日低點之上、量能墊高；"
+      + "觀察名單 = 守住中的股票，觸發 = 點火後至少幾天，帶量收過點火後最高價。停損放近 3 日低點，但最多 8%。點火門檻固定，觸發條件可調。",
+    params: [["hold_v", "守住期均量 ≥ 倍", "點火前基準量 (前60日中位數)", 1, 2.5], ["max_days", "點火後 ≤", "天 (最多 60)", 1, 60],
+      ["min_days", "觸發: 點火後 ≥", "天", 1, 5], ["trig_vm", "觸發量 ≥ 倍", "點火前基準量", 1, 2],
+      ["trig_ret", "觸發漲幅 ≥ %", "", 100, 0.03], P_PRICE, P_TURN, ["max_risk_vs_adr", "停損 ≤ ADR 倍", "超過標紅", 1, 2]],
+    checks: (m, P) => [...liq(m, P), C.hard(C.is("沒有守住中的點火", m.ign_days != null, "近 60 天點火且守住")),
+      C.le("點火太久", m.ign_days, P.max_days, "d"), C.ge("守住期量能不足", m.ign_hold_vx, P.hold_v, "x")],
+    status: (m, P) => m.ign_days >= P.min_days && m.close > m.ign_hi && (m.ign_vx || 0) >= P.trig_vm && (m.chg ?? -1) >= P.trig_ret ? "TRIGGERED" : "WATCH",
+    plan: ignitePlan,
+    cols: [["ign_days", "點火後天"], ["ign_low", "點火日低"], ["ign_hi", "點火後高"],
+      ["d_ign_hi", "距高點%", m => m.ign_hi ? m.close / m.ign_hi - 1 : null, "pct"], ["ign_hold_vx", "守住量倍"], ["ign_vx", "今日量倍"], ["chg", "漲跌%", m => m.chg, "pct"]],
+    lines: m => [["點火後高", m.ign_hi, "#2563d9"], ["點火日低", m.ign_low, "#22915a"]],
+    statuses: {TRIGGERED: "帶量突破", WATCH: "守住中"},
   },
   {
     id: "chips", name: "籌碼面：投信連買＋營收", dir: "up", needs: "chips",
@@ -2096,7 +2118,7 @@ function renderFund(i, j) {
 }
 
 // ---- 歷史回放: 圖上標出過去出現過的策略訊號 (後端用「預設參數」逐日重算，5 個交易日內重複只標第一次) ----
-const SIG_SHORT = {qm: "卡", minervini: "M", wein_up: "W↑", pocket: "口", burst: "爆", squeeze: "擠", maconv: "糾",
+const SIG_SHORT = {qm: "卡", minervini: "M", wein_up: "W↑", pocket: "口", burst: "爆", squeeze: "擠", maconv: "糾", ignite: "火",
   wein_down: "W↓", min_fail: "破50", parabolic: "拋", tw_down: "跌"};
 const SIG_DIR = id => SBYID[id]?.dir || "up";
 function sigMode() { return store.get("bo_sigmode", "all"); }
@@ -2423,7 +2445,7 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 <div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
 <script>
 // 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
-const PAGE_VERSION = "2026.12.31a";
+const PAGE_VERSION = "2026.12.31b";
 function showVersion(j) {
   const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
   document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +
