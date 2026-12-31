@@ -237,7 +237,39 @@ function lvExtra(B) {                              // = breakout_scanner.extra_m
     out.death_cross = mas[5] < mas[20] && ma(5, 3) >= ma(20, 3);
     out.break_low20 = close < Math.min(...L.slice(n - 21, n - 1));
   } else { out.death_cross = null; out.break_low20 = null; }
+  Object.assign(out, lvIgnite(H, L, C, V));
   return out;
+}
+
+// = breakout_scanner.ignite_track (只取最後一天)
+const LV_IGN = {vol_mult: 6, min_ret: 0.05, base_rng: 1.5, lookback: 60, max_days: 60, min_days: 5, trig_vm: 2, trig_ret: 0.03, hold_v: 2.5};
+function lvIgnite(H, L, C, V, P = LV_IGN) {
+  const n = C.length, lb = P.lookback;
+  const median = a => { const s = [...a].sort((x, y) => x - y), k = s.length >> 1; return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
+  let act = [], last = null;
+  for (let t = 0; t < n; t++) {
+    const ret = t && C[t - 1] > 0 ? C[t] / C[t - 1] - 1 : NaN;
+    act = act.filter(a => C[t] >= a.lo);
+    let hit = null;
+    for (const a of act) {
+      const hv = a.k ? a.vs / a.k / a.base : NaN;
+      if (t - a.ig >= P.min_days && C[t] > a.hi && V[t] >= P.trig_vm * a.base && ret >= P.trig_ret && hv >= P.hold_v) { hit = a; break; }
+    }
+    const show = hit || act[0] || null;
+    if (t === n - 1) last = show && {ign_days: t - show.ig, ign_low: rnd(show.lo, 4), ign_hi: rnd(show.hi, 4),
+      ign_hold_vx: show.k ? rnd(show.vs / show.k / show.base, 4) : null, ign_vx: rnd(V[t] / show.base, 4), ign_trig: !!hit};
+    if (hit) act = [];
+    else {
+      for (const a of act) { a.hi = Math.max(a.hi, H[t]); a.vs += V[t]; a.k++; }
+      act = act.filter(a => t + 1 - a.ig <= P.max_days);
+    }
+    if (t >= lb) {
+      const base = median(V.slice(t - lb, t)), lo60 = Math.min(...L.slice(t - lb, t));
+      if (base > 0 && lo60 > 0 && V[t] >= P.vol_mult * base && ret >= P.min_ret && Math.max(...H.slice(t - lb, t)) / lo60 <= P.base_rng)
+        act.push({ig: t, lo: L[t], base, hi: H[t], vs: 0, k: 0});
+    }
+  }
+  return last || {ign_days: null, ign_low: null, ign_hi: null, ign_hold_vx: null, ign_vx: null, ign_trig: false};
 }
 
 // alerts.py
