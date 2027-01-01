@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31c"
+__version__ = "2027.01.01a"
 
 import html
 import math
@@ -20,12 +20,33 @@ import alerts
 _own, _, _repo = os.getenv("GITHUB_REPOSITORY", "memorysh/tw-breakout").partition("/")
 PAGE_URL = f"https://{_own.lower()}.github.io/{_repo}/"     # repo 改名後網址自動跟著變
 SHORT = {"qm": "卡馬吉", "minervini": "Minervini", "wein_up": "W起漲", "pocket": "口袋", "burst": "爆發",
-         "squeeze": "擠壓", "maconv": "均線糾結", "ignite": "爆量守住", "wein_down": "W起跌", "min_fail": "破50MA",
+         "squeeze": "擠壓", "maconv": "均線糾結", "ignite": "爆量守住", "lubase": "漲停打底", "wein_down": "W起跌", "min_fail": "破50MA",
          "parabolic": "拋物線轉弱", "tw_down": "台股起跌"}
-UP = ["qm", "minervini", "ignite", "wein_up", "pocket", "maconv", "squeeze", "burst"]       # 多個策略同時成立時，停損照排前面的策略
+UP = ["qm", "minervini", "ignite", "lubase", "wein_up", "pocket", "maconv", "squeeze", "burst"]       # 多個策略同時成立時，停損照排前面的策略
 DOWN = ["wein_down", "min_fail", "parabolic", "tw_down"]
 WEEK = "一二三四五六日"
 IGN_STOP_MAX = 0.08     # 爆量守住再突破: 停損 = 近 3 日低點，但最多離進場 8% (同網頁 ignitePlan)
+LB_STOP_MAX = 0.08      # 漲停打底突破: 停損 = 近 3 日低點，但最多離進場 8% (同網頁 lubasePlan)
+LB_TIER = {1: "主", 2: "次一", 3: "次二"}
+
+
+def lb_tier(m: dict) -> int:
+    """漲停打底突破分級 (預設門檻，同 replay.lubase_tier / 網頁 lbTier)：1 主、2 次一、3 次二、0 不符合。"""
+    import replay
+    P = replay.DEFAULTS["lubase"]
+    rng, spr, slp, dhi, n60, dma = (_f(m.get(k)) for k in ("lb_rng60", "lb_spread", "lb_slope60", "lb_d_hi60", "lb_lu60", "d_ma60"))
+    if not m.get("lb_lu") or None in (slp, dhi, dma) or not (dma > 0 and slp >= P["min_slope"] and dhi > 0):
+        return 0
+    if rng is not None and spr is not None and rng <= P["rng_a"] and spr <= P["spread_a"]:
+        return 1
+    if rng is not None and rng <= P["rng_b"]:
+        return 2
+    return 3 if n60 is not None and n60 <= P["lu_c"] else 0
+
+
+def sid_label(sid: str, m: dict) -> str:
+    """推播用的策略簡稱；漲停打底突破加上分級。"""
+    return SHORT[sid] + (LB_TIER.get(lb_tier(m), "") if sid == "lubase" else "")
 
 
 def ignite_trig(m: dict) -> bool:
@@ -65,6 +86,8 @@ def plan(sid: str, m: dict, vol_mult: float) -> tuple[float, float, bool]:
         trig = hi is None or c > hi
         entry = c if trig else hi * 1.001
         return entry, max(_f(m.get("low3")) or lo_t, entry * (1 - IGN_STOP_MAX)), trig
+    if sid == "lubase":
+        return c, max(_f(m.get("low3")) or lo_t, c * (1 - LB_STOP_MAX)), True
     if sid == "wein_up":
         return c, min(lo_t, _f(m.get("rng100_hi")) or lo_t), True
     if sid == "wein_down":
@@ -183,7 +206,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
             # 卡馬吉/Minervini: 停損超過 1 個 ADR 就算太寬；其他策略停損本來就比較寬，超過 2 個 ADR 才標
             lim = adr * (1 if sids[0] in ("qm", "minervini") else 2)
             warn = " ⚠寬" if adr and abs(pct) > lim else ""
-            tag = "、".join(SHORT[s] for s in sids) + (" ★起跌後M" if m.get("combo_tdm") else "")
+            tag = "、".join(sid_label(s, m) for s in sids) + (" ★起跌後M" if m.get("combo_tdm") else "")
             out.append(f"{i}. <b>{c} {html.escape(str(m.get('name', '')))}</b>｜{tag}")
             verb = ("進" if trig else "突破") if up else "空"
             size = _size(entry, stop, acct, risk)

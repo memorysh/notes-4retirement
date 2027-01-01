@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31c"
+__version__ = "2027.01.01a"
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,9 @@ DEFAULTS = {
     "squeeze": dict(min_days=5, min_mom=0.0, min_chg=0.0),
     "maconv": dict(max_spread=0.03, min_body=0.03, vol_mult=2.0),
     "ignite": dict(max_days=60, hold_v=2.5, min_days=5, trig_vm=2.0, trig_ret=0.03),
+    # 漲停打底突破: 共同條件 = 收漲停、季線上且季線 10 天變化 >= min_slope、收過前 60 日高
+    # 主 = 前 60 天高低差 <= rng_a 且 5/20/60 日線差距 <= spread_a；次一 = 高低差 <= rng_b；次二 = 前 60 天漲停 <= lu_c 次
+    "lubase": dict(min_slope=-0.005, rng_a=0.40, spread_a=0.10, rng_b=0.60, lu_c=2, tier_max=3),
     "wein_down": dict(max_ext=0.1, max_base=0.45, max_slope=0.0, prev_flat=-0.03, vol_mult=1.0),
     "min_fail": dict(was_up=0.5, max_below=0.08, max_days=5, max_slope=0.0, vol_mult=1.0),
     "parabolic": dict(min_runup=0.5, first_only=1),
@@ -31,7 +34,7 @@ DEFAULTS = {
 }
 LIQ = dict(min_price=10.0, min_turnover=5e7)
 STRATEGY_DIR = {"qm": "up", "minervini": "up", "wein_up": "up", "pocket": "up", "burst": "up", "squeeze": "up",
-                "maconv": "up", "ignite": "up", "wein_down": "down", "min_fail": "down", "parabolic": "down", "tw_down": "down"}
+                "maconv": "up", "ignite": "up", "lubase": "up", "wein_down": "down", "min_fail": "down", "parabolic": "down", "tw_down": "down"}
 DEDUP_DAYS = 5          # 同一檔同一策略，5 個交易日內重複出現只算第一次
 
 
@@ -171,6 +174,9 @@ def stock_series(df: pd.DataFrame, base_max: int = 40, prior_lookback: int = 63)
     for k in ("ign_days", "ign_low", "ign_hi", "ign_hold_vx", "ign_vx"):
         out[k] = it[k]
     out["ign_trig"] = it["ign_trig"]
+    lb = bs.lubase_track(h.values, l.values, c.values)      # 漲停打底突破: 和 extra_metrics 共用同一個函式
+    for k, x in lb.items():
+        out[k] = x
     return out
 
 
@@ -236,6 +242,10 @@ def strategy_signals(s: pd.DataFrame, rs: pd.Series, qm: dict) -> dict[str, pd.S
     out["_ignite_trig"] = (out["ignite"] & (g("ign_days") >= c["min_days"]) & (g("close") > g("ign_hi"))
                            & (g("ign_vx") >= c["trig_vm"]) & (g("chg") >= c["trig_ret"]))
     out["_ignite_event"] = out["_ignite_trig"]
+    c = D["lubase"]   # 狀態 LU1 = 主組合、LU2 = 次一、LU3 = 次二 (互斥，符合主的就不算次)
+    tier = lubase_tier(s, c)
+    out["lubase"] = liq & (tier > 0) & (tier <= c["tier_max"])
+    out["_lubase_status"] = tier.map({1: "LU1", 2: "LU2", 3: "LU3"})
     c = D["wein_down"]
     out["wein_down"] = (liq & (g("chg") < 0) & (g("d_rng100_lo") <= 0) & (g("d_rng100_lo") >= -c["max_ext"])
                         & (g("rng100_depth") <= c["max_base"]) & (g("ma150_slope") <= c["max_slope"])
@@ -250,6 +260,17 @@ def strategy_signals(s: pd.DataFrame, rs: pd.Series, qm: dict) -> dict[str, pd.S
     black = (g("body").fillna(0) <= -c["min_black"]) & (g("vol_x20").fillna(0) >= c["vol_mult"]) & b("break_low20")
     out["tw_down"] = liq & (g("chg") < 0) & (g("d_ma60") <= 0) & (b("death_cross") | black)
     return out
+
+
+def lubase_tier(s: pd.DataFrame, c: dict) -> pd.Series:
+    """漲停打底突破分級: 1 主、2 次一、3 次二、0 不符合 (流動性另外判斷)。同網頁 lbTier()。"""
+    g = lambda k: s[k]  # noqa: E731
+    base = (s["lb_lu"].fillna(False).astype(bool) & (g("d_ma60") > 0) & (g("lb_slope60") >= c["min_slope"])
+            & (g("lb_d_hi60") > 0))
+    a = base & (g("lb_rng60") <= c["rng_a"]) & (g("lb_spread") <= c["spread_a"])
+    b = base & ~a & (g("lb_rng60") <= c["rng_b"])
+    cc = base & ~a & ~b & (g("lb_lu60") <= c["lu_c"])
+    return pd.Series(np.select([a, b, cc], [1, 2, 3], 0), index=s.index)
 
 
 def dedup(flags: pd.Series, days: int = DEDUP_DAYS) -> pd.Series:
@@ -287,8 +308,10 @@ def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] 
             ev_f = flags.get(f"_{sid}_event")       # 有 _event 的策略 (ignite) 只把觸發那天當訊號，觀察期不算
             d = dedup(f if ev_f is None else ev_f.fillna(False).astype(bool))
             trig = flags.get(f"_{sid}_trig")
+            stf = flags.get(f"_{sid}_status")       # 有 _status 的策略 (lubase) 直接用它當狀態 (分級)
             for t in np.flatnonzero(d.values):
-                st = ("TRIGGERED" if bool(trig.iloc[t]) else "WATCH") if trig is not None else ("UP" if STRATEGY_DIR[sid] == "up" else "DOWN")
+                st = (stf.iloc[t] if stf is not None else
+                      ("TRIGGERED" if bool(trig.iloc[t]) else "WATCH") if trig is not None else ("UP" if STRATEGY_DIR[sid] == "up" else "DOWN"))
                 rows.append((df.index[t], sid, st))
                 if so is not None:
                     try:

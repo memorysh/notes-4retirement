@@ -238,7 +238,21 @@ function lvExtra(B) {                              // = breakout_scanner.extra_m
     out.break_low20 = close < Math.min(...L.slice(n - 21, n - 1));
   } else { out.death_cross = null; out.break_low20 = null; }
   Object.assign(out, lvIgnite(H, L, C, V));
+  Object.assign(out, lvLubase(H, L, C));
   return out;
+}
+
+// = breakout_scanner.lubase_track (只取最後一天)
+function lvLubase(H, L, C) {
+  const n = C.length, t = n - 1;
+  const lu = i => i >= 1 && lvIsLu(C[i - 1], C[i], H[i]) && C[i] / C[i - 1] - 1 <= 0.105;
+  if (t < 70) return {lb_lu: false, lb_rng60: null, lb_spread: null, lb_slope60: null, lb_d_hi60: null, lb_lu60: null};
+  const hi60 = Math.max(...H.slice(t - 60, t)), lo60 = Math.min(...L.slice(t - 60, t));
+  const maAt = (k, e) => mean(C.slice(e - k + 1, e + 1));
+  const pm = [5, 20, 60].map(k => maAt(k, t - 1));
+  let cnt = 0; for (let i = t - 60; i < t; i++) cnt += lu(i) ? 1 : 0;
+  return {lb_lu: lu(t), lb_rng60: rnd(hi60 / lo60 - 1, 4), lb_spread: rnd(Math.max(...pm) / Math.min(...pm) - 1, 4),
+    lb_slope60: rnd(maAt(60, t) / maAt(60, t - 10) - 1, 4), lb_d_hi60: rnd(C[t] / hi60 - 1, 4), lb_lu60: cnt};
 }
 
 // = breakout_scanner.ignite_track (只取最後一天)

@@ -60,6 +60,8 @@ tr.sel{background:var(--watch)}
 .badge.TRIGGERED{background:var(--trig);color:var(--up)}
 .badge.WATCH{background:var(--watch);color:var(--accent)}
 .badge.NEAR{background:var(--line);color:var(--ink)}
+.badge.LU1{background:var(--trig);color:var(--up)}.badge.LU2{background:var(--watch);color:var(--accent)}.badge.LU3{background:var(--line);color:var(--ink)}
+tr.LU1 td:first-child{box-shadow:inset 3px 0 var(--up)}tr.LU2 td:first-child{box-shadow:inset 3px 0 var(--accent)}
 #nearBody tr{cursor:pointer}
 .bad{color:var(--up);font-weight:600}
 .empty{padding:36px;text-align:center;color:var(--muted)}
@@ -351,6 +353,14 @@ const ignitePlan = (m, st) => {
   const trig = m.ign_hi == null || m.close > m.ign_hi, entry = trig ? m.close : m.ign_hi * 1.001;
   return [entry, Math.max(m.low3 ?? m.low_today, entry * (1 - IGN_STOP_MAX))];
 };
+// 漲停打底突破: 停損 = 近 3 日低點，但最多離進場 8% (scanner/notify.py LB_STOP_MAX)
+const LB_STOP_MAX = 0.08;
+const lubasePlan = m => [m.close, Math.max(m.low3 ?? m.low_today, m.close * (1 - LB_STOP_MAX))];
+// 分級 (同 scanner/replay.py lubase_tier)：1 主、2 次一、3 次二、0 不符合
+const lbBase = (m, P) => !!m.lb_lu && m.d_ma60 > 0 && m.lb_slope60 != null && m.lb_slope60 >= P.min_slope && m.lb_d_hi60 > 0;
+const lbTier = (m, P) => !lbBase(m, P) ? 0 : (m.lb_rng60 != null && m.lb_spread != null && m.lb_rng60 <= P.rng_a && m.lb_spread <= P.spread_a) ? 1
+  : (m.lb_rng60 != null && m.lb_rng60 <= P.rng_b) ? 2 : (m.lb_lu60 != null && m.lb_lu60 <= P.lu_c) ? 3 : 0;
+const LB_NAME = {1: "主：打底突破", 2: "次一：區間突破", 3: "次二：初次漲停"};
 const qmPlan = (m, st) => (st === "TRIGGERED" || m.close > m.pivot) ? [m.close, m.low_today] : [m.pivot * 1.001, m.low3];
 
 // 卡馬吉 / Minervini 共用: 突破或接近高點且收斂
@@ -485,6 +495,27 @@ const STRATS = [
       ["d_ign_hi", "距高點%", m => m.ign_hi ? m.close / m.ign_hi - 1 : null, "pct"], ["ign_hold_vx", "守住量倍"], ["ign_vx", "今日量倍"], ["chg", "漲跌%", m => m.chg, "pct"]],
     lines: m => [["點火後高", m.ign_hi, "#2563d9"], ["點火日低", m.ign_low, "#22915a"]],
     statuses: {TRIGGERED: "帶量突破", WATCH: "守住中"},
+  },
+  {
+    id: "lubase", name: "漲停打底突破", dir: "up",
+    desc: "今天收漲停，而且是打底後的突破、不是空頭反彈：收在季線上且季線沒有下彎、收過前 60 日最高價。再依打底程度分三級（互斥）："
+      + "主 = 前 60 天高低差 ≤ 40% 且 5/20/60 日線差距 ≤ 10%；次一 = 高低差 ≤ 60%；次二 = 前 60 天漲停 ≤ 2 次。"
+      + "4/1～12/31 回測（掃描網頁 905 檔）：20 天後平均（中位數）主 +7.9%（+2.6%）、次一 +7.3%（−0.9%）、次二 +7.2%（+1.7%），全部漲停 +3.4%（−2.2%）。門檻是看資料定的，之後要用新資料確認。停損放近 3 日低點，但最多 8%。",
+    params: [["min_slope", "季線10天變化 ≥ %", "負數 = 容許微幅下彎", 100, -0.005],
+      ["rng_a", "主: 高低差 ≤ %", "前 60 天最高/最低", 100, 0.40], ["spread_a", "主: 均線差距 ≤ %", "昨日 5/20/60 日線", 100, 0.10],
+      ["rng_b", "次一: 高低差 ≤ %", "前 60 天最高/最低", 100, 0.60], ["lu_c", "次二: 前60天漲停 ≤", "次", 1, 2],
+      ["tier_max", "列到第幾級", "1 = 只列主、3 = 全列", 1, 3], P_PRICE, P_TURN, ["max_risk_vs_adr", "停損 ≤ ADR 倍", "超過標紅", 1, 2]],
+    checks: (m, P) => [...liq(m, P), C.hard(C.is("今天沒收漲停", m.lb_lu, "收漲停")),
+      C.ge("季線下", m.d_ma60, 1e-9, "%"), C.ge("季線下彎", m.lb_slope60, P.min_slope, "%"), C.ge("沒收過前60日高", m.lb_d_hi60, 1e-9, "%"),
+      {stage: "打底不夠", ok: lbTier(m, P) > 0 && lbTier(m, P) <= P.tier_max, gap: 9, actual: m.lb_rng60 == null ? "—" : "高低差 " + fv(m.lb_rng60, "%"), need: "符合主／次一／次二"}],
+    status: (m, P) => "LU" + lbTier(m, P),
+    plan: lubasePlan,
+    cols: [["lb_tier", "打底級", m => ({1: "主", 2: "次一", 3: "次二"})[lbTier(m, P)] || "", "l"],
+      ["lb_rng60", "前60日高低差%", m => m.lb_rng60, "pct0"], ["lb_spread", "均線差距%", m => m.lb_spread, "pct0"],
+      ["lb_slope60", "季線10天%", m => m.lb_slope60, "pct"], ["lb_d_hi60", "過前高%", m => m.lb_d_hi60, "pct"],
+      ["lb_lu60", "前60天漲停"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
+    lines: m => [["前60日高", m.lb_d_hi60 != null ? m.close / (1 + m.lb_d_hi60) : null, "#2563d9"]],
+    statuses: {LU1: LB_NAME[1], LU2: LB_NAME[2], LU3: LB_NAME[3]},
   },
   {
     id: "chips", name: "籌碼面：投信連買＋營收", dir: "up", needs: "chips",
@@ -985,7 +1016,7 @@ function compute() {
     drop.set(failed[0].stage, (drop.get(failed[0].stage) || 0) + 1);
     if (!S.view && failed.length === 1 && !failed[0].hard && failed[0].gap < 9) near.push({...makeRow(m, "NEAR", ch), miss: failed[0]});
   }
-  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, PICK: 0, LAG: 0, WATCH: 1};
+  const pri = {TRIGGERED: 0, UP: 0, DOWN: 0, MIX: 0, STAR: 0, PICK: 0, LAG: 0, LU1: 0, WATCH: 1, LU2: 1, LU3: 2};
   rows.sort((a, b) => (pri[a.status] - pri[b.status]) || ((b.n_hits || 0) - (a.n_hits || 0)) || ((b.vol_x20 || 0) - (a.vol_x20 || 0)));
   near.sort((a, b) => a.miss.gap - b.miss.gap); near = near.slice(0, 10);
   renderMarket();
@@ -2122,7 +2153,7 @@ function renderFund(i, j) {
 }
 
 // ---- 歷史回放: 圖上標出過去出現過的策略訊號 (後端用「預設參數」逐日重算，5 個交易日內重複只標第一次) ----
-const SIG_SHORT = {qm: "卡", minervini: "M", wein_up: "W↑", pocket: "口", burst: "爆", squeeze: "擠", maconv: "糾", ignite: "火",
+const SIG_SHORT = {qm: "卡", minervini: "M", wein_up: "W↑", pocket: "口", burst: "爆", squeeze: "擠", maconv: "糾", ignite: "火", lubase: "漲停",
   wein_down: "W↓", min_fail: "破50", parabolic: "拋", tw_down: "跌"};
 const SIG_DIR = id => SBYID[id]?.dir || "up";
 function sigMode() { return store.get("bo_sigmode", "all"); }
@@ -2449,7 +2480,7 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 <div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
 <script>
 // 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
-const PAGE_VERSION = "2026.12.31c";
+const PAGE_VERSION = "2027.01.01a";
 function showVersion(j) {
   const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
   document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +

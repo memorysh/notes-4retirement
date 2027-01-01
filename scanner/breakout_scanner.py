@@ -30,7 +30,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31c"
+__version__ = "2027.01.01a"
 
 import argparse
 import datetime as dt
@@ -306,6 +306,50 @@ def ignite_track(h, l, c, v, P: dict | None = None) -> dict:
     return out
 
 
+def _tick_arr(px):
+    """台股升降單位 (陣列版，同 alerts.tick)。"""
+    return np.select([px < 10, px < 50, px < 100, px < 500, px < 1000], [0.01, 0.05, 0.1, 0.5, 1.0], 5.0)
+
+
+def limit_up_arr(h, c) -> np.ndarray:
+    """每天是否收漲停 (同 alerts._is_lu)，另外排除漲幅 > 10.5% 的日子 (新股、還原價跳動)。"""
+    h, c = np.asarray(h, dtype=float), np.asarray(c, dtype=float)
+    prev = np.r_[np.nan, c[:-1]]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        raw = prev * 1.1
+        t = _tick_arr(raw)
+        lim = np.floor(raw / t + 1e-6) * t
+        chg = c / prev - 1
+        ok = (prev > 0) & (c > 0) & (c >= h * 0.999) & ((c >= lim - _tick_arr(lim) / 2) | (chg >= 0.095)) & (chg <= 0.105)
+    return np.where(np.isfinite(prev), ok, False)
+
+
+# 漲停打底突破 (lubase): 這裡只算欄位，分級門檻在 replay.DEFAULTS["lubase"] / 網頁
+def lubase_track(h, l, c) -> dict:
+    """逐日欄位 (numpy 陣列；資料不到 71 天是 NaN)。
+    lb_lu 今天收漲停、lb_rng60 前 60 天 (不含今天) 最高/最低-1、lb_spread 昨天 5/20/60 日線最大/最小-1、
+    lb_slope60 季線 (60MA) 近 10 天變化、lb_d_hi60 收盤 / 前 60 天最高-1 (>0 = 收過前高)、lb_lu60 前 60 天收漲停次數。"""
+    h, l, c = (pd.Series(np.asarray(x, dtype=float)) for x in (h, l, c))
+    n = len(c)
+    lu = limit_up_arr(h.values, c.values)
+    ma = {k: c.rolling(k).mean() for k in (5, 20, 60)}
+    hi60, lo60 = h.rolling(60).max().shift(1), l.rolling(60).min().shift(1)
+    pm = pd.concat([ma[k].shift(1) for k in (5, 20, 60)], axis=1)
+    ok = np.arange(n) >= 70
+
+    def r4(x: pd.Series) -> np.ndarray:      # 用 Python round (和網頁 live.js 的 rnd 一樣)，不用 numpy 的近似四捨五入
+        return np.array([round(float(v), 4) if o and np.isfinite(v) else np.nan for v, o in zip(x.values, ok)])
+    out = {
+        "lb_lu": np.where(ok, lu, False),
+        "lb_rng60": r4(hi60 / lo60 - 1),
+        "lb_spread": r4(pm.max(axis=1) / pm.min(axis=1) - 1),
+        "lb_slope60": r4(ma[60] / ma[60].shift(10) - 1),
+        "lb_d_hi60": r4(c / hi60 - 1),
+        "lb_lu60": pd.Series(lu.astype(float)).rolling(60).sum().shift(1).where(ok).values,
+    }
+    return out
+
+
 def extra_metrics(df: pd.DataFrame) -> dict:
     """其他起漲/起跌策略用的指標 (只算數值不做篩選，門檻在網頁端)。
     資料不夠長的欄位給 None。比率一律相對收盤價或前值，方便跨股票比較。"""
@@ -416,6 +460,12 @@ def extra_metrics(df: pd.DataFrame) -> dict:
         x = it[k][-1]
         out[k] = None if not np.isfinite(x) else (int(x) if k == "ign_days" else float(x))
     out["ign_trig"] = bool(it["ign_trig"][-1])
+    # --- 漲停打底突破 (lubase_track 同時給 replay 用) ---
+    lb = lubase_track(h.values, l.values, c.values)
+    out["lb_lu"] = bool(lb["lb_lu"][-1])
+    for k in ("lb_rng60", "lb_spread", "lb_slope60", "lb_d_hi60", "lb_lu60"):
+        x = lb[k][-1]
+        out[k] = None if not np.isfinite(x) else (int(x) if k == "lb_lu60" else float(x))
     return out
 
 

@@ -7,16 +7,18 @@
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31c"
+__version__ = "2027.01.01a"
 
 import math
 
 # 策略權重: 依 12/4～12/17 效益驗證 (樣本只有 10 個交易日，之後要重估)
 W_STRAT = {"wein_up": 3.0, "burst": 3.0, "minervini": 2.5, "pocket": 1.0, "squeeze": 1.0, "maconv": 1.0, "qm": 0.5,
-           "ignite": 1.0}   # 爆量守住再突破: 新策略，先給 1 分，等訊號成效累積再調
+           "ignite": 1.0,   # 爆量守住再突破: 新策略，先給 1 分，等訊號成效累積再調
+           "lubase": 1.0}   # 漲停打底突破: 次一/次二 1 分，主組合再加 LB_MAIN_BONUS (4 月起回測 20 日平均 +7.9%)
+LB_MAIN_BONUS = 1.0
 NAME = {"qm": "卡馬吉", "minervini": "Minervini", "wein_up": "Weinstein起漲", "pocket": "口袋支點",
         "burst": "Stockbee爆發", "squeeze": "TTM擠壓", "maconv": "均線糾結",
-        "ignite": "爆量守住再突破"}
+        "ignite": "爆量守住再突破", "lubase": "漲停打底突破"}
 DOWN = ("wein_down", "min_fail", "parabolic", "tw_down")
 QUAD = {"LEAD": "領先", "IMPR": "轉強", "WEAK": "轉弱", "LAG": "落後"}
 
@@ -74,7 +76,13 @@ def score(m: dict, sids: list[str], sec: dict | None, stop_pct: float | None, cf
     s += sum(w.get(x, 0) for x in sids)
     if len(sids) >= 2:
         s += 1.5
-    why.append("＋".join(NAME[x] for x in sids) + ("（共振）" if len(sids) >= 2 else ""))
+    lbt = 0
+    if "lubase" in sids:
+        import notify
+        lbt = notify.lb_tier(m)
+        s += LB_MAIN_BONUS if lbt == 1 else 0
+    why.append("＋".join(NAME[x] + (f"({notify.LB_TIER[lbt]})" if x == "lubase" and lbt else "") for x in sids)
+               + ("（共振）" if len(sids) >= 2 else ""))
 
     # 2. 類股輪動
     if sec and m.get("industry") not in ("其他", ""):     # 「其他」是雜項，不算類股輪動

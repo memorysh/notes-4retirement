@@ -16,7 +16,7 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
 """
 from __future__ import annotations
 
-__version__ = "2026.12.31c"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
+__version__ = "2027.01.01a"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
 
 import datetime as dt
 import json
@@ -61,7 +61,7 @@ def load_params() -> tuple[bs.Params, dict]:
 
 
 SIG_SHORT = {"qm": "卡", "minervini": "M", "wein_up": "W↑", "pocket": "口", "burst": "爆", "squeeze": "擠",
-             "maconv": "糾", "ignite": "火", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
+             "maconv": "糾", "ignite": "火", "lubase": "漲停", "wein_down": "W↓", "min_fail": "破50", "parabolic": "拋", "tw_down": "跌"}
 
 
 COMBO_TDM = (16, 30)    # 組合標記: 台股常見起跌出現 16～30 個交易日後，同一檔出現 Minervini (3 年 413 筆，20 日勝率 55%、平均 +5.9%)
