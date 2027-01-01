@@ -353,9 +353,11 @@ const ignitePlan = (m, st) => {
   const trig = m.ign_hi == null || m.close > m.ign_hi, entry = trig ? m.close : m.ign_hi * 1.001;
   return [entry, Math.max(m.low3 ?? m.low_today, entry * (1 - IGN_STOP_MAX))];
 };
-// 漲停打底突破: 停損 = 近 3 日低點，但最多離進場 8% (scanner/notify.py LB_STOP_MAX)
-const LB_STOP_MAX = 0.08;
-const lubasePlan = m => [m.close, Math.max(m.low3 ?? m.low_today, m.close * (1 - LB_STOP_MAX))];
+// 漲停打底突破: 停損 = 進場 -15% (scanner/notify.py LB_STOP、breakout_scanner.LB_EXIT)
+// 出場: 抱 10 個交易日；10 天內收盤漲到 +30% 以上改抱到收盤跌破 20 日線 (最多 60 天)
+const LB_STOP = 0.15;
+const LB_EXIT_TEXT = "停損 −15%（盤中碰到就出）；抱 10 個交易日，10 天內收盤漲 30% 以上改抱到收盤跌破 20 日線";
+const lubasePlan = m => [m.close, m.close * (1 - LB_STOP)];
 // 分級 (同 scanner/replay.py lubase_tier)：1 主、2 次一、3 次二、0 不符合
 const lbBase = (m, P) => !!m.lb_lu && m.d_ma60 > 0 && m.lb_slope60 != null && m.lb_slope60 >= P.min_slope && m.lb_d_hi60 > 0;
 const lbTier = (m, P) => !lbBase(m, P) ? 0 : (m.lb_rng60 != null && m.lb_spread != null && m.lb_rng60 <= P.rng_a && m.lb_spread <= P.spread_a) ? 1
@@ -500,11 +502,13 @@ const STRATS = [
     id: "lubase", name: "漲停打底突破", dir: "up",
     desc: "今天收漲停，而且是打底後的突破、不是空頭反彈：收在季線上且季線沒有下彎、收過前 60 日最高價。再依打底程度分三級（互斥）："
       + "主 = 前 60 天高低差 ≤ 40% 且 5/20/60 日線差距 ≤ 10%；次一 = 高低差 ≤ 60%；次二 = 前 60 天漲停 ≤ 2 次。"
-      + "4/1～12/31 回測（掃描網頁 905 檔）：20 天後平均（中位數）主 +7.9%（+2.6%）、次一 +7.3%（−0.9%）、次二 +7.2%（+1.7%），全部漲停 +3.4%（−2.2%）。門檻是看資料定的，之後要用新資料確認。停損放近 3 日低點，但最多 8%。",
+      + "4/1～12/31 回測（掃描網頁 905 檔）：20 天後平均（中位數）主 +7.9%（+2.6%）、次一 +7.3%（−0.9%）、次二 +7.2%（+1.7%），全部漲停 +3.4%（−2.2%）。門檻是看資料定的，之後要用新資料確認。"
+      + "出場（主組合回測選出）：" + LB_EXIT_TEXT + "。主組合收盤進場回測 175 筆，平均 +7.4%、中位數 +3.0%；舊的近 3 日低點停損太緊，常被洗掉。"
+      + "表格上方列出近期訊號的出場提醒（假設訊號日收盤買進）。",
     params: [["min_slope", "季線10天變化 ≥ %", "負數 = 容許微幅下彎", 100, -0.005],
       ["rng_a", "主: 高低差 ≤ %", "前 60 天最高/最低", 100, 0.40], ["spread_a", "主: 均線差距 ≤ %", "昨日 5/20/60 日線", 100, 0.10],
       ["rng_b", "次一: 高低差 ≤ %", "前 60 天最高/最低", 100, 0.60], ["lu_c", "次二: 前60天漲停 ≤", "次", 1, 2],
-      ["tier_max", "列到第幾級", "1 = 只列主、3 = 全列", 1, 3], P_PRICE, P_TURN, ["max_risk_vs_adr", "停損 ≤ ADR 倍", "超過標紅", 1, 2]],
+      ["tier_max", "列到第幾級", "1 = 只列主、3 = 全列", 1, 3], P_PRICE, P_TURN, ["max_risk_vs_adr", "停損 ≤ ADR 倍", "固定 −15%，預設不標紅", 1, 9]],
     checks: (m, P) => [...liq(m, P), C.hard(C.is("今天沒收漲停", m.lb_lu, "收漲停")),
       C.ge("季線下", m.d_ma60, 1e-9, "%"), C.ge("季線下彎", m.lb_slope60, P.min_slope, "%"), C.ge("沒收過前60日高", m.lb_d_hi60, 1e-9, "%"),
       {stage: "打底不夠", ok: lbTier(m, P) > 0 && lbTier(m, P) <= P.tier_max, gap: 9, actual: m.lb_rng60 == null ? "—" : "高低差 " + fv(m.lb_rng60, "%"), need: "符合主／次一／次二"}],
@@ -638,6 +642,22 @@ STRATS.push({
     ["inst_mode", "法人口徑", "3=三大法人 2=只看外資+投信（自營商多是避險，雜訊較多）", 1, 3], ["inst_streak", "法人連買／連賣 ≥", "天", 1, 3]],
   checks: () => [], status: () => "NEUTRAL", plan: m => planLong(m), cols: [], lines: () => [],
   statuses: {LEAD: "領先", WEAK: "轉弱", LAG: "落後", IMPR: "轉強"},
+});
+// ---- 蓄勢名單 (觀察用): 明天如果漲停突破前 60 日高，就會是漲停打底「主」的股票 (同 scanner/notify.py lb_watch) ----
+STRATS.push({
+  id: "lbwatch", name: "👀 蓄勢名單", dir: "mix", view: true,
+  desc: "只供觀察、不是買進訊號。今天收盤已經符合漲停打底「主」的打底條件（含今天的前 60 天高低差 ≤ 40%、5/20/60 日線差距 ≤ 10%、收在季線上且季線沒下彎），"
+    + "收盤離 60 日高點 5% 以內。之後收漲停、收過這個高點，才會出現在「漲停打底突破」。回測：4/1 起主組合訊號約一半前一天在名單上；"
+    + "名單股盤中突破就買、或盤中條件先買，都沒有比漲停收盤買好（9～12 月都是負的），所以只當提醒。",
+  params: [["rng", "高低差 ≤ %", "含今天的前 60 天最高/最低", 100, 0.40], ["spread", "均線差距 ≤ %", "今天 5/20/60 日線", 100, 0.10],
+    ["min_slope", "季線10天變化 ≥ %", "負數 = 容許微幅下彎", 100, -0.005], ["gap", "離 60 日高 ≤ %", "", 100, 0.05], P_PRICE, P_TURN],
+  checks: (m, P) => [...liq(m, P), C.ge("季線下", m.d_ma60, 1e-9, "%"), C.ge("季線下彎", m.lb_slope60, P.min_slope, "%"),
+    C.le("高低差太大", m.lbw_rng60, P.rng, "%"), C.le("均線沒糾結", m.lbw_spread, P.spread, "%"), C.le("離高點太遠", m.lbw_gap, P.gap, "%")],
+  status: () => "WATCH", plan: lubasePlan,
+  cols: [["lbw_hi60", "60日高"], ["lbw_gap", "離高點%", m => m.lbw_gap == null ? null : -m.lbw_gap, "pct"],
+    ["lbw_rng60", "高低差%", m => m.lbw_rng60, "pct0"], ["lbw_spread", "均線差距%", m => m.lbw_spread, "pct0"],
+    ["lb_slope60", "季線10天%", m => m.lb_slope60, "pct"], ["chg", "漲跌%", m => m.chg, "pct"], ["vol_x20", "量倍(20日)"]],
+  lines: m => [["60日高", m.lbw_hi60, "#2563d9"]], statuses: {WATCH: "蓄勢"},
 });
 // ---- 今日精選: 掃描程式 (scanner/picks.py) 算好的綜合分數前幾名 ----
 let PICKS = {};
@@ -1051,8 +1071,27 @@ function compute() {
   $("#funnel").innerHTML = `<b>篩選漏斗</b>　可篩選 ${stocks.length} 檔` + (order || []).map(s => {
     const d = drop.get(s) || 0; left -= d;
     return ` <span class="fstep ${d > stocks.length * 0.3 ? "big" : ""}">→ ${esc(s)} −${d}（剩 ${left}）</span>`;
-  }).join("");
+  }).join("") + (S.id === "lubase" ? lbHoldHtml() : "");
+  document.querySelectorAll("#funnel tr[data-hold]").forEach(tr => tr.onclick = () => showChart(tr.dataset.hold));
   render();
+}
+// 漲停打底突破出場提醒 (scanner/replay.py lubase_holds 算好，放在 latest.json 的 lb_holds)
+function lbHoldHtml() {
+  const H = current?.lb_holds;
+  if (!Array.isArray(H)) return `<div class="sub" style="margin-top:4px">出場提醒：這天的資料還沒有（新版掃描程式跑過之後才有）。</div>`;
+  if (!H.length) return `<div class="sub" style="margin-top:4px">出場提醒：近期沒有還在持有的漲停打底訊號。</div>`;
+  const pc = v => `<span class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${(v >= 0 ? "+" : "") + (v * 100).toFixed(1)}%</span>`;
+  const WHY = {"停損": "碰到 −15% 停損", "到期": "滿 10 天，收盤出場", "破20日線": "收盤跌破 20 日線，出場", "最多天數": "滿 60 天，收盤出場"};
+  const next = x => x.exit ? `<b class="neg">今天出場</b>：${esc(WHY[x.exit] || x.exit)}`
+    : x.run ? `漲過 30%，抱到收盤破 20 日線${x.ma != null ? `（今天 ${x.ma}）` : ""}`
+    : `第 ${x.days}/10 天，停損 ${x.stop}`;
+  const nEx = H.filter(x => x.exit).length;
+  return `<div style="margin-top:6px"><b>出場提醒</b>　持有 ${H.length - nEx} 檔、今天出場 ${nEx} 檔<span class="sub">（假設訊號日收盤買進；${esc(LB_EXIT_TEXT)}；點一列看線圖）</span></div>` +
+    `<div class="tablewrap" style="max-height:40vh;margin-top:3px"><table><thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">級</th><th class="l">訊號日</th>` +
+    `<th>進場</th><th>今收</th><th>報酬</th><th>最高收盤</th><th>天數</th><th class="l">下一步</th></tr></thead><tbody>` +
+    H.map(x => `<tr data-hold="${esc(x.code)}" class="${x.exit ? "DOWN" : "UP"}"><td class="l">${esc(x.code)}</td><td class="l">${esc(x.name)}</td><td class="l">${esc(x.tier)}</td>` +
+      `<td class="l">${esc(x.d)}</td><td>${x.entry}</td><td>${x.close}</td><td>${pc(x.ret)}</td><td>${pc(x.peak)}</td><td>${x.days}</td><td class="l">${next(x)}</td></tr>`).join("") +
+    `</tbody></table></div>`;
 }
 
 // ======================================================================
@@ -2480,7 +2519,7 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 <div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
 <script>
 // 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
-const PAGE_VERSION = "2027.01.01a";
+const PAGE_VERSION = "2027.01.02a";
 function showVersion(j) {
   const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
   document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +

@@ -2,12 +2,12 @@
 
 需要 GitHub Secrets: TG_BOT_TOKEN、TG_CHAT_ID (沒設定就不發)。
 今天的訊號來自 replay 的 today (預設參數，和網頁預設參數算的結果一致)；籌碼面策略不在內。
-停損規則和網頁完全相同。
+停損規則和網頁完全相同。漲停打底突破另外附「出場提醒」(近期訊號還在持有 / 今天要出場) 和「蓄勢名單」(觀察用)。
 每檔下面多一行提示 (連漲停/跳空/融資暴增/法人連買/落後股，規則在 alerts.py)，最後附同族群落後股。
 """
 from __future__ import annotations
 
-__version__ = "2027.01.01a"
+__version__ = "2027.01.02a"
 
 import html
 import math
@@ -26,7 +26,10 @@ UP = ["qm", "minervini", "ignite", "lubase", "wein_up", "pocket", "maconv", "squ
 DOWN = ["wein_down", "min_fail", "parabolic", "tw_down"]
 WEEK = "一二三四五六日"
 IGN_STOP_MAX = 0.08     # 爆量守住再突破: 停損 = 近 3 日低點，但最多離進場 8% (同網頁 ignitePlan)
-LB_STOP_MAX = 0.08      # 漲停打底突破: 停損 = 近 3 日低點，但最多離進場 8% (同網頁 lubasePlan)
+LB_STOP = 0.15          # 漲停打底突破: 停損 = 進場 -15% (同 breakout_scanner.LB_EXIT["stop"]、網頁 lubasePlan)
+LB_EXIT_TEXT = "停損 -15%；抱 10 天，10 天內漲 30% 以上改抱到收盤跌破 20 日線"
+# 蓄勢名單 (觀察用，不是買進訊號): 今天收盤已符合主組合的打底條件、收盤離 60 日高點 5% 以內 (同網頁 lbwatch)
+LB_WATCH = dict(rng=0.40, spread=0.10, min_slope=-0.005, gap=0.05, min_price=10.0, min_turnover=5e7)
 LB_TIER = {1: "主", 2: "次一", 3: "次二"}
 
 
@@ -42,6 +45,54 @@ def lb_tier(m: dict) -> int:
     if rng is not None and rng <= P["rng_b"]:
         return 2
     return 3 if n60 is not None and n60 <= P["lu_c"] else 0
+
+
+def lb_watch(stocks: list[dict], P: dict | None = None) -> list[dict]:
+    """蓄勢名單: 含今天的前 60 日高低差 ≤ 40%、今天 5/20/60 日線差距 ≤ 10%、收在季線上且季線沒下彎、
+    收盤離 60 日高點 ≤ 5%，加上流動性 (股價 ≥ 10、20 日均成交值 ≥ 5,000 萬)。依離高點遠近排序。"""
+    P = {**LB_WATCH, **(P or {})}
+    out = []
+    for m in stocks:
+        rng, spr, slp, gap, dma, hi = (_f(m.get(k)) for k in ("lbw_rng60", "lbw_spread", "lb_slope60", "lbw_gap", "d_ma60", "lbw_hi60"))
+        if None in (rng, spr, slp, gap, dma, hi):
+            continue
+        if (rng <= P["rng"] and spr <= P["spread"] and dma > 0 and slp >= P["min_slope"] and gap <= P["gap"]
+                and m["close"] >= P["min_price"] and (_f(m.get("turnover20")) or 0) >= P["min_turnover"]):
+            out.append(m)
+    out.sort(key=lambda m: (m["lbw_gap"], m["code"]))
+    return out
+
+
+def lb_hold_section(holds: list[dict] | None, limit: int = 12) -> list[str]:
+    """漲停打底突破出場提醒: 今天要出場的全列，還在持有的列前幾檔。"""
+    if not holds:
+        return []
+    ex = [x for x in holds if x.get("exit")]
+    hd = [x for x in holds if not x.get("exit")]
+    out = ["", f"📤 <b>漲停打底出場提醒</b>（訊號日收盤進場）"]
+    why = {"停損": "碰到 -15% 停損", "到期": "滿 10 天收盤出場", "破20日線": "收盤跌破 20 日線", "最多天數": "滿 60 天收盤出場"}
+    for x in ex:
+        out.append(f"• 出場 <b>{x['code']} {html.escape(x['name'])}</b>｜{why.get(x['exit'], x['exit'])}，"
+                   f"{x['ret'] * 100:+.1f}%（{x['d'][5:].replace('-', '/')} 訊號）")
+    for x in hd[:limit]:
+        if x.get("run"):
+            nxt = f"已漲過 30%，收盤破 20 日線 {_px(x['ma'])} 才出" if x.get("ma") else "已漲過 30%，抱到收盤破 20 日線"
+        else:
+            nxt = f"第 {x['days']}/10 天，停損 {_px(x['stop'])}"
+        out.append(f"• 持有 {x['code']} {html.escape(x['name'])}（{x['d'][5:].replace('-', '/')} 訊號）{x['ret'] * 100:+.1f}%｜{nxt}")
+    if len(hd) > limit:
+        out.append(f"   …還有 {len(hd) - limit} 檔持有中")
+    return out
+
+
+def lb_watch_section(watch: list[dict] | None, limit: int = 8) -> list[str]:
+    """蓄勢名單 (觀察用)：列離 60 日高點最近的幾檔和高點價位。"""
+    if not watch:
+        return []
+    names = "、".join(f"{m['code']} {html.escape(str(m.get('name', '')))} {_px(m['lbw_hi60'])}" for m in watch[:limit])
+    more = f"（列前 {limit}）" if len(watch) > limit else ""
+    return ["", f"👀 <b>蓄勢名單 {len(watch)} 檔</b>{more}：只供觀察，突破前高並收漲停才是訊號",
+            f"   {names}"]
 
 
 def sid_label(sid: str, m: dict) -> str:
@@ -87,7 +138,7 @@ def plan(sid: str, m: dict, vol_mult: float) -> tuple[float, float, bool]:
         entry = c if trig else hi * 1.001
         return entry, max(_f(m.get("low3")) or lo_t, entry * (1 - IGN_STOP_MAX)), trig
     if sid == "lubase":
-        return c, max(_f(m.get("low3")) or lo_t, c * (1 - LB_STOP_MAX)), True
+        return c, c * (1 - LB_STOP), True
     if sid == "wein_up":
         return c, min(lo_t, _f(m.get("rng100_hi")) or lo_t), True
     if sid == "wein_down":
@@ -159,7 +210,7 @@ def picks_section(top: list[dict], acct: float, risk: float, by: dict | None = N
 
 
 def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg: dict, top: list[dict] | None = None,
-                  laggards: dict | None = None) -> str:
+                  laggards: dict | None = None, lb_holds: list[dict] | None = None) -> str:
     acct = float(cfg.get("account", 1_000_000))
     risk = float(cfg.get("risk", 0.005))
     max_up, max_down = int(cfg.get("max_up", 10)), int(cfg.get("max_down", 8))
@@ -205,7 +256,7 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
             adr = _f(m.get("adr")) or 0
             # 卡馬吉/Minervini: 停損超過 1 個 ADR 就算太寬；其他策略停損本來就比較寬，超過 2 個 ADR 才標
             lim = adr * (1 if sids[0] in ("qm", "minervini") else 2)
-            warn = " ⚠寬" if adr and abs(pct) > lim else ""
+            warn = " ⚠寬" if adr and abs(pct) > lim and sids[0] != "lubase" else ""   # 漲停打底是固定 -15% 停損
             tag = "、".join(sid_label(s, m) for s in sids) + (" ★起跌後M" if m.get("combo_tdm") else "")
             out.append(f"{i}. <b>{c} {html.escape(str(m.get('name', '')))}</b>｜{tag}")
             verb = ("進" if trig else "突破") if up else "空"
@@ -220,11 +271,14 @@ def build_message(date: str, today: dict, stocks: list[dict], market: dict, cfg:
     section("🔻 起跌", DOWN, max_down, False)
     if len(out) == n0:
         out += ["", "今天沒有符合條件的標的。"]
+    out += lb_hold_section(lb_holds)
+    out += lb_watch_section(lb_watch(stocks))
     lag_lines = laggard_section(laggards)
     n_lag = len(out)
     out += lag_lines
     out += ["", f"<i>💡 提示：連N漲停/跳空 = 追價風險，「開&gt;X不追」= 明天開盤高於 X 就不追；融資暴增括號是融資資料日期</i>",
             f"<i>預設參數；⚠寬 = 停損離進場太遠（卡馬吉/Minervini >1 ADR，其他 >2 ADR）；張數以 {acct / 1e4:,.0f} 萬、每筆風險 {risk * 100:g}% 計</i>",
+            *([f"<i>漲停打底：{LB_EXIT_TEXT}</i>"] if lb_holds or any("lubase" in v for v in hits.values()) else []),
             f'<a href="{PAGE_URL}">完整清單與線圖</a>']
     msg = "\n".join(out)
     if len(msg) >= 4000 and lag_lines:          # 太長先縮短落後股，再不夠才截斷

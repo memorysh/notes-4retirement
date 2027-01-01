@@ -16,7 +16,7 @@ GitHub Actions 每日執行: 掃描全市場 → 產生 docs/data/*.json 給 Git
 """
 from __future__ import annotations
 
-__version__ = "2027.01.01a"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
+__version__ = "2027.01.02a"   # 程式版本: 日期 + 當天第幾版 (a, b, c…)，每次改這個檔就更新
 
 import datetime as dt
 import json
@@ -438,6 +438,17 @@ def main() -> int:
         rotation = {}
         print(f"::warning::類股輪動計算失敗: {e}", flush=True)
 
+    # --- 漲停打底突破出場提醒: 近期訊號假設收盤買進，照新出場規則算到今天 (best-effort) ---
+    lb_holds = []
+    if rp.get("signals"):
+        try:
+            lb_holds = replay.lubase_holds(data, rp["signals"], pd.Timestamp(last_bar),
+                                           {m["code"]: [m["name"], m["industry"]] for m in stocks})
+            print(f"  漲停打底出場提醒: 持有 {sum(not x['exit'] for x in lb_holds)} 檔、今天出場 "
+                  f"{sum(bool(x['exit']) for x in lb_holds)} 檔；蓄勢名單 {len(notify.lb_watch(stocks))} 檔", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"::warning::漲停打底出場提醒計算失敗: {e}", flush=True)
+
     # --- 今日精選: 策略訊號 + 類股輪動 + RS + 籌碼 + 停損風險的綜合分數 (best-effort) ---
     try:
         top = picks.daily_picks(stocks, rp.get("today", {}), rotation, {**cfg.get("picks", {}), "vol_mult": p.vol_mult})
@@ -462,6 +473,8 @@ def main() -> int:
         "rotation": rotation,
         "picks": top,
         "laggards": laggards,
+        "lb_holds": lb_holds,
+        "lb_exit": bs.LB_EXIT,
         "alerts": acfg,
         "tw_data": {**tw_data.STATUS, "rev_month": rev_month, "insti_days": STRAT_DAYS, "insti_chart_days": INSTI_DAYS,
                     "margin_date": margin_date},
@@ -514,7 +527,7 @@ def main() -> int:
         with open(fp, encoding="utf-8") as fh:
             j = json.load(fh)
         if "stocks" in j:
-            j.pop("stocks"); j.pop("stock_cols", None); j.pop("rotation", None); j.pop("laggards", None)
+            j.pop("stocks"); j.pop("stock_cols", None); j.pop("rotation", None); j.pop("laggards", None); j.pop("lb_holds", None)
             for g in j.get("sectors", []):
                 g.pop("series", None)
             write_json(fp, j)
@@ -532,7 +545,8 @@ def main() -> int:
     # 手機推播: 今天各策略訊號 + 進場/停損/張數 (Telegram)
     try:
         ncfg = {**cfg.get("notify", {}), "vol_mult": p.vol_mult, "alerts": acfg, "margin_date": margin_date}
-        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg, top, laggards)
+        msg = notify.build_message(last_bar.isoformat(), rp.get("today", {}), stocks, payload["market"], ncfg, top, laggards,
+                                   lb_holds)
         if os.getenv("NOTIFY_PREVIEW"):
             print(msg)
         notify.send(msg)

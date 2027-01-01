@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2027.01.01a"
+__version__ = "2027.01.02a"
 
 import math
 
@@ -136,7 +136,7 @@ def score(m: dict, sids: list[str], sec: dict | None, stop_pct: float | None, cf
         s -= 1.0
         warn.append(f"離 20 日線 +{ext * 100:.0f}%，漲多")
     adr = _f(m.get("adr")) or 0
-    if stop_pct is not None and adr:
+    if stop_pct is not None and adr and sids and sids[0] != "lubase":    # 漲停打底是固定 -15% 停損，不算太寬
         if abs(stop_pct) > adr:
             s -= 0.5
             warn.append("停損略寬")
@@ -168,7 +168,7 @@ def daily_picks(stocks: list[dict], today: dict, rotation: dict, cfg: dict | Non
         entry, stop, trig = notify.plan(up[0], m, float(cfg.get("vol_mult", 1.5)))
         pct = (stop / entry - 1) * 100 if entry else None
         adr = _f(m.get("adr")) or 0
-        if pct is not None and adr and abs(pct) > cfg["max_stop_adr"] * adr:   # 停損離進場太遠，風險報酬差，不推
+        if pct is not None and adr and abs(pct) > cfg["max_stop_adr"] * adr and up[0] != "lubase":   # 停損離進場太遠，不推 (漲停打底固定 -15% 除外)
             continue
         sc, why, warn = score(m, up, secs.get(m.get("industry")), pct, cfg)
         cand.append({"code": c, "name": m.get("name", ""), "industry": m.get("industry", ""), "score": sc,

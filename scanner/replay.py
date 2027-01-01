@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2027.01.01a"
+__version__ = "2027.01.02a"
 
 import numpy as np
 import pandas as pd
@@ -326,4 +326,41 @@ def replay_all(data: dict[str, pd.DataFrame], qm_params: dict, codes: list[str] 
     out = {"signals": sigs, "today": today, "last_day": last_day}
     if events is not None:
         out["events"] = evs
+    return out
+
+
+LB_TIER_NAME = {"LU1": "主", "LU2": "次一", "LU3": "次二"}
+
+
+def lubase_holds(data: dict[str, pd.DataFrame], signals: dict, last_day, names: dict | None = None) -> list[dict]:
+    """漲停打底突破的出場提醒: 近期訊號 (回放去重後) 假設訊號日收盤買進，照 breakout_scanner.lubase_exit 的規則
+    算到最後一天，列出「還在持有」和「今天要出場」的。訊號當天 (還沒持有) 不列。"""
+    import breakout_scanner as bs
+    out = []
+    names = names or {}
+    for code, rows in (signals or {}).items():
+        df = data.get(code)
+        if df is None or df.index[-1] != last_day:
+            continue
+        lbs = [(d, st) for d, sid, st in rows if sid == "lubase" and st != "CONT"]
+        if not lbs:
+            continue
+        o, h, l, c = (df[k].values for k in ("Open", "High", "Low", "Close"))
+        n = len(df)
+        first = n - 1 - bs.LB_EXIT["max_days"]               # 超過最多持有天數的訊號一定已經出場
+        for d, st in lbs:
+            if d not in df.index:
+                continue
+            i = int(df.index.get_loc(d))
+            if i < first or i >= n - 1:
+                continue
+            r = bs.lubase_exit(o, h, l, c, i)
+            if r["done"] and r["exit_i"] != n - 1:
+                continue                                   # 之前就出場了
+            nm = names.get(code) or ["", ""]
+            out.append({"code": code, "name": nm[0], "d": d.strftime("%Y-%m-%d"), "tier": LB_TIER_NAME.get(st, ""),
+                        "entry": r["entry"], "stop": r["stop"], "days": r["days"], "ret": r["ret"], "peak": r["peak"],
+                        "run": r["run"], "ma": r["ma"], "close": round(float(c[-1]), 2),
+                        "exit": r["why"] if r["done"] else None})
+    out.sort(key=lambda x: (x["exit"] is None, x["d"], x["code"]))
     return out

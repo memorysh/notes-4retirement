@@ -30,7 +30,7 @@
 """
 from __future__ import annotations
 
-__version__ = "2027.01.01a"
+__version__ = "2027.01.02a"
 
 import argparse
 import datetime as dt
@@ -339,6 +339,7 @@ def lubase_track(h, l, c) -> dict:
 
     def r4(x: pd.Series) -> np.ndarray:      # 用 Python round (和網頁 live.js 的 rnd 一樣)，不用 numpy 的近似四捨五入
         return np.array([round(float(v), 4) if o and np.isfinite(v) else np.nan for v, o in zip(x.values, ok)])
+    hi60w, lo60w = h.rolling(60).max(), l.rolling(60).min()           # 蓄勢名單: 含今天的 60 日高低 (= 明天的「前 60 日」)
     out = {
         "lb_lu": np.where(ok, lu, False),
         "lb_rng60": r4(hi60 / lo60 - 1),
@@ -346,8 +347,59 @@ def lubase_track(h, l, c) -> dict:
         "lb_slope60": r4(ma[60] / ma[60].shift(10) - 1),
         "lb_d_hi60": r4(c / hi60 - 1),
         "lb_lu60": pd.Series(lu.astype(float)).rolling(60).sum().shift(1).where(ok).values,
+        # 蓄勢名單 (觀察用): 今天收盤後看「明天如果漲停突破」的主組合條件
+        "lbw_rng60": r4(hi60w / lo60w - 1),
+        "lbw_spread": r4(pd.concat([ma[k] for k in (5, 20, 60)], axis=1).max(axis=1)
+                         / pd.concat([ma[k] for k in (5, 20, 60)], axis=1).min(axis=1) - 1),
+        "lbw_hi60": np.array([round(float(v), 2) if o and np.isfinite(v) else np.nan for v, o in zip(hi60w.values, ok)]),
+        "lbw_gap": r4(1 - c / hi60w),
     }
     return out
+
+
+# 漲停打底突破的出場 (4/1～12/31 主組合回測選出): 訊號日收盤進場，
+# 抱 10 個交易日；10 天內收盤漲到 +30% 以上就改成抱到「收盤跌破 20 日線」(最多 60 天)；
+# 停損 = 進場 -15%，盤中碰到就出場 (跳空開在停損下面用開盤價)。網頁 / 推播 / 訊號成效都用這組。
+LB_EXIT = dict(hold=10, run_gain=0.30, ma=20, stop=0.15, max_days=60)
+
+
+def lubase_exit(o, h, l, c, i: int, P: dict | None = None) -> dict:
+    """第 i 天收盤進場後的出場狀態 (只用到最後一根 K 棒為止的資料)。
+    回傳 entry、stop、days (已持有幾個交易日)、ret (出場報酬或目前報酬)、peak (最高收盤報酬)、run (已漲過 30%)、
+    ma (最後一天 20 日線)、done (已出場)、why (停損 / 到期 / 破20日線 / 最多天數)、exit_i (出場那天的位置)。"""
+    P = {**LB_EXIT, **(P or {})}
+    o, h, l, c = (np.asarray(x, dtype=float) for x in (o, h, l, c))
+    n = len(c)
+    e = float(c[i])
+    stop = e * (1 - P["stop"])
+    ma = pd.Series(c).rolling(P["ma"]).mean().values
+    peak, run = e, False
+    res = dict(entry=round(e, 2), stop=round(stop, 2), days=0, ret=0.0, peak=0.0, run=False, done=False, why=None,
+               exit_i=None, ma=None)
+    for t in range(i + 1, min(n, i + P["max_days"] + 1)):
+        res["days"] = t - i
+        if l[t] <= stop:
+            px = min(o[t], stop)
+            res.update(ret=px / e - 1, done=True, why="停損", exit_i=t)
+            break
+        peak = max(peak, c[t])
+        res["ret"], res["peak"] = c[t] / e - 1, peak / e - 1
+        if run and np.isfinite(ma[t]) and c[t] < ma[t]:
+            res.update(done=True, why="破20日線", exit_i=t)
+            break
+        if not run and peak / e - 1 >= P["run_gain"]:
+            run = True
+        res["run"] = run
+        if not run and t - i >= P["hold"]:
+            res.update(done=True, why="到期", exit_i=t)
+            break
+        if t - i >= P["max_days"]:
+            res.update(done=True, why="最多天數", exit_i=t)
+            break
+    last = min(n - 1, res["exit_i"] if res["exit_i"] is not None else n - 1)
+    res["ma"] = round(float(ma[last]), 2) if np.isfinite(ma[last]) else None
+    res["ret"], res["peak"] = round(float(res["ret"]), 4), round(float(res["peak"]), 4)
+    return res
 
 
 def extra_metrics(df: pd.DataFrame) -> dict:
@@ -463,7 +515,7 @@ def extra_metrics(df: pd.DataFrame) -> dict:
     # --- 漲停打底突破 (lubase_track 同時給 replay 用) ---
     lb = lubase_track(h.values, l.values, c.values)
     out["lb_lu"] = bool(lb["lb_lu"][-1])
-    for k in ("lb_rng60", "lb_spread", "lb_slope60", "lb_d_hi60", "lb_lu60"):
+    for k in ("lb_rng60", "lb_spread", "lb_slope60", "lb_d_hi60", "lb_lu60", "lbw_rng60", "lbw_spread", "lbw_hi60", "lbw_gap"):
         x = lb[k][-1]
         out[k] = None if not np.isfinite(x) else (int(x) if k == "lb_lu60" else float(x))
     return out
