@@ -31,8 +31,9 @@ try {
 .themebtn .sw{width:14px;height:14px;border-radius:50%;border:1px solid var(--muted);background:linear-gradient(90deg,#fff 50%,#141716 50%)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif}
-header{padding:18px 20px 6px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+header{position:relative;padding:18px 20px 6px;display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
 header .t{flex:1;min-width:240px}
+#verTop{position:absolute;top:4px;right:12px;font-size:11px;color:var(--muted);white-space:nowrap}
 h1{font-size:20px;margin:0}
 .sub{color:var(--muted);font-size:12.5px}
 main{padding:10px 20px 20px;max-width:1500px}
@@ -188,6 +189,7 @@ tr.wgh .sub{font-weight:400}
 </head>
 <body>
 <header>
+  <span id="verTop" title="網頁版號／掃描程式版號"></span>
   <button id="themeBtn" class="themebtn" title="切換白底／黑底"><span class="sw"></span><span id="themeLbl"></span></button>
   <div class="t">
     <h1>台股起漲／起跌掃描</h1>
@@ -1117,7 +1119,8 @@ function sizeRows() {
 function visible() {
   const q = $("#q").value.trim().toLowerCase(), okOnly = $("#okOnly").checked, rrOnly = $("#rrOnly").checked, regOnly = $("#regOnly").checked;
   const against = x => regOnly && ((MKT_REG === "bear" && x.dir === "up") || (MKT_REG === "bull" && x.dir === "down"));
-  let r = rows.filter(x => (filter === "ALL" || x.status === filter) && (!okOnly || x.risk_ok) && (!rrOnly || x.rr_ok) && !against(x) &&
+  const tradeF = S.id !== "lbwatch";                 // 蓄勢名單只供觀察，不套用停損/2R/順大盤這些交易用的篩選
+  let r = rows.filter(x => (filter === "ALL" || x.status === filter) && (!tradeF || ((!okOnly || x.risk_ok) && (!rrOnly || x.rr_ok) && !against(x))) &&
     (!q || `${x.code} ${x.name} ${x.industry}`.toLowerCase().includes(q)));
   if (sortKey) r.sort((a, b) => { const x = a[sortKey] ?? -Infinity, y = b[sortKey] ?? -Infinity; return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1); });
   return r;
@@ -2519,11 +2522,13 @@ if ("serviceWorker" in navigator) addEventListener("load", () => navigator.servi
 <div id="verFoot" style="text-align:center;color:#888;font-size:12px;margin:24px 0 16px"></div>
 <script>
 // 程式版本: 網頁本身的版號 + 掃描程式寫在 latest.json 的版號 (每次改 index.html 就更新 PAGE_VERSION)
-const PAGE_VERSION = "2027.01.02a";
+const PAGE_VERSION = "2027.01.02b";
 function showVersion(j) {
   const v = j?.versions || {}, others = Object.entries(v).filter(([k, x]) => k !== "build_site" && x && x !== "—");
   document.getElementById("verFoot").textContent = `程式版本：網頁 ${PAGE_VERSION}・掃描 ${j?.version || "（舊版，沒有版號）"}` +
     (others.length ? "・" + others.map(([k, x]) => `${k} ${x}`).join("・") : "");
+  const top = document.getElementById("verTop");
+  if (top) top.textContent = `網頁 ${PAGE_VERSION}・掃描 ${j?.version || "—"}`;
 }
 showVersion(null);
 </script>
